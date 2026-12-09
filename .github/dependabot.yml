@@ -1,0 +1,25 @@
+version: 2
+updates:
+  # Gradle version catalog dependencies
+  - package-ecosystem: "gradle"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "09:00"
+    open-pull-requests-limit: 10
+    groups:
+      newpipe-libraries:
+        patterns:
+          - "newpipe-*"
+          - "teamnewpipe-*"
+    ignore:
+      # NewPipe Extractor is pinned to a specific release; update deliberately
+      - dependency-name: "com.github.TeamNewPipe:NewPipeExtractor"
+        versions: [">= 0"]
+  # GitHub Actions
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
