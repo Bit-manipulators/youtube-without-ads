@@ -2,9 +2,13 @@ name: "Code Scanning - CodeQL"
 
 on:
   push:
-    branches: [ "newpipe" ]
+    branches:
+      - main
+      - newpipe
   pull_request:
-    branches: [ "newpipe" ]
+    branches:
+      - main
+      - newpipe
   schedule:
     - cron: "0 9 * * 1"
 

@@ -2,11 +2,8 @@ name: Build and Release APK
 
 on:
   push:
-<<<<<<< HEAD
-    branches: [ "main" ]
-=======
-    branches: [ "newpipe" ]
->>>>>>> origin/newpipe
+    branches:
+      - main
     tags:
       - "v*"
   workflow_dispatch:
@@ -22,36 +19,6 @@ jobs:
     - name: Checkout repository
       uses: actions/checkout@v4
 
-<<<<<<< HEAD
-    - name: Set up JDK 17
-      uses: actions/setup-java@v4
-      with:
-        java-version: '17'
-        distribution: 'temurin'
-        cache: gradle
-
-    - name: Setup Gradle wrapper if missing
-      run: |
-        if [ ! -f "gradlew" ]; then
-          gradle wrapper --gradle-version 8.6
-        fi
-        chmod +x ./gradlew
-
-    - name: Build APK
-      run: ./gradlew assembleDebug --stacktrace
-
-    - name: Prepare Release Asset
-      run: |
-        TAG="${{ github.ref_name }}"
-        if [[ "$TAG" == "main" || -z "$TAG" ]]; then
-          TAG="v2.1"
-        fi
-        mkdir -p release-output
-        cp app/build/outputs/apk/debug/app-debug.apk "release-output/AdsFreeYT_${TAG}.apk"
-        echo "RELEASE_FILE=release-output/AdsFreeYT_${TAG}.apk" >> $GITHUB_ENV
-        echo "RELEASE_TAG=${TAG}" >> $GITHUB_ENV
-        ls -la release-output/
-=======
     - name: Set up JDK 21
       uses: actions/setup-java@v4
       with:
@@ -90,8 +57,8 @@ jobs:
         fi
         echo "Found APK: $APK_PATH"
 
-        # Dynamically extract version from app/build.gradle.kts
-        VERSION=$(grep -oP 'versionName\s*=\s*"\K[^"]+' app/build.gradle.kts | head -n 1)
+        # Dynamically extract version from buildSrc ProjectConfig.kt
+        VERSION=$(grep -oP 'NEWPIPE_VERSION_NAME\s*=\s*"\K[^"]+' buildSrc/src/main/kotlin/ProjectConfig.kt | head -n 1)
         SHORT_VERSION=$(echo "$VERSION" | sed -E 's/\.0$//')
         TAG="v${SHORT_VERSION}"
 
@@ -109,7 +76,6 @@ jobs:
         TAG="${{ env.RELEASE_TAG }}"
         echo "Updating README for release $TAG..."
 
-        # Update download link references and version strings in both README.md and doc/README.md
         for file in README.md doc/README.md; do
           if [ -f "$file" ]; then
             sed -i -E "s/AdFreeYT_(latest|v[0-9]+(\.[0-9]+)*)\.apk/AdFreeYT_${TAG}.apk/g" "$file"
@@ -123,36 +89,23 @@ jobs:
         git add README.md doc/README.md
         if ! git diff --staged --quiet; then
           git commit -m "docs: dynamically update README for release ${TAG} [skip ci]"
-          git push origin HEAD:newpipe
+          git push origin HEAD:main
         else
           echo "README is already up to date."
         fi
->>>>>>> origin/newpipe
 
     - name: Upload Artifact
       uses: actions/upload-artifact@v4
       with:
-<<<<<<< HEAD
-        name: AdsFreeYT-apk
-        path: release-output/*.apk
-
-    - name: Create GitHub Release
-      if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
-      uses: softprops/action-gh-release@v2
-      with:
-        name: "AdsFreeYT ${{ github.ref_name }}"
-        tag_name: ${{ github.ref_name }}
-=======
         name: AdFreeYT-apk
         path: release-output/*.apk
 
     - name: Create GitHub Release
-      if: startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/newpipe' || github.event_name == 'workflow_dispatch'
+      if: startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
       uses: softprops/action-gh-release@v2
       with:
         name: ${{ env.RELEASE_NAME }}
         tag_name: ${{ env.RELEASE_TAG }}
->>>>>>> origin/newpipe
         draft: false
         prerelease: false
         generate_release_notes: true
