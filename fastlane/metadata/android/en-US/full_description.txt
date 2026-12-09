@@ -1,0 +1,1 @@
+AdFreeYT is a free, lightweight YouTube client for Android with zero ads, background audio playback, and Picture-in-Picture. Credit to the open-source NewPipe project.
