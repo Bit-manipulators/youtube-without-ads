@@ -21,8 +21,8 @@ package org.schabi.newpipe.util;
 
 import android.content.Context;
 import android.content.SharedPreferences;
-import android.util.Log;
 import android.util.Base64;
+import android.util.Log;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -121,6 +121,15 @@ public final class InfoCache {
         }
     }
 
+    public enum Type {
+        STREAM,
+        CHANNEL,
+        CHANNEL_TAB,
+        COMMENTS,
+        PLAYLIST,
+        KIOSK,
+    }
+
     @NonNull
     private static String keyOf(final int serviceId,
                                 @NonNull final String url,
@@ -174,25 +183,29 @@ public final class InfoCache {
         }
 
         final long expirationMillis = ServiceHelper.getCacheExpirationMillis(info.getServiceId());
+        final CacheData data;
         synchronized (LRU_CACHE) {
-            final CacheData data = new CacheData(info, expirationMillis);
+            data = new CacheData(info, expirationMillis);
             LRU_CACHE.put(keyOf(serviceId, url, cacheType), data);
         }
 
         // Persist to disk asynchronously so extraction cache survives app restarts
         if (diskPrefs != null && info instanceof Serializable) {
-            new Thread(() -> {
-                try {
-                    final SharedPreferences.Editor editor = diskPrefs.edit();
-                    editor.putString(PREF_KEY_PREFIX + keyOf(serviceId, url, cacheType),
-                            serialize(data));
-                    editor.apply();
-                } catch (final Exception e) {
-                    if (DEBUG) {
-                        Log.w(TAG, "Failed to persist cache to disk", e);
+            final String serialized = serialize(data);
+            if (serialized != null) {
+                final String prefKey = PREF_KEY_PREFIX + keyOf(serviceId, url, cacheType);
+                new Thread(() -> {
+                    try {
+                        final SharedPreferences.Editor editor = diskPrefs.edit();
+                        editor.putString(prefKey, serialized);
+                        editor.apply();
+                    } catch (final Exception e) {
+                        if (DEBUG) {
+                            Log.w(TAG, "Failed to persist cache to disk", e);
+                        }
                     }
-                }
-            }).start();
+                }).start();
+            }
         }
     }
 
@@ -208,8 +221,9 @@ public final class InfoCache {
         }
 
         if (diskPrefs != null) {
+            final String prefKey = PREF_KEY_PREFIX + keyOf(serviceId, url, cacheType);
             new Thread(() -> diskPrefs.edit()
-                    .remove(PREF_KEY_PREFIX + keyOf(serviceId, url, cacheType))
+                    .remove(prefKey)
                     .apply()).start();
         }
     }
