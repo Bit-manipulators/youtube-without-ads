@@ -223,6 +223,7 @@ fun AppearanceSettingsScreenContent(
         }
     }
 }
+}
 
 @PreviewWrapper(ThemePreviewProvider::class)
 @PreviewLightDark

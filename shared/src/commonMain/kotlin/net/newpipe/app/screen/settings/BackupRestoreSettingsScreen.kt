@@ -258,6 +258,7 @@ fun BackupRestoreSettingsScreenContent(
             )
         }
     }
+}
 
     if (pendingConfirmation != null) {
         ConfirmationDialog(

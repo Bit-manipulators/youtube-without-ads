@@ -194,6 +194,7 @@ fun PlayerNotificationSettingsScreenContent(
         }
     }
 }
+}
 
 @PreviewWrapper(ThemePreviewProvider::class)
 @PreviewLightDark

@@ -431,6 +431,7 @@ fun ContentSettingsScreenContent(
         }
     }
 }
+}
 
 /**
  * Pairs the codes and names of a language or country list, led by the system default entry

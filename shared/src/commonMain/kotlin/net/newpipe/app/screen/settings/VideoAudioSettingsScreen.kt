@@ -635,6 +635,7 @@ fun VideoAudioSettingsScreenContent(
         }
     }
 }
+}
 
 @PreviewWrapper(ThemePreviewProvider::class)
 @PreviewLightDark
