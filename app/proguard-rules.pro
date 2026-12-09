@@ -1,11 +1,3 @@
-<<<<<<< HEAD
-# Proguard rules for WebView app
--keepattributes JavascriptInterface
--keepclassmembers class * {
-    @android.webkit.JavascriptInterface <methods>;
-}
--dontwarn com.adfree.youtube.**
-=======
 # https://developer.android.com/build/shrink-code
 
 ## Helps debug release versions
@@ -65,4 +57,3 @@
 
 # See https://github.com/TeamNewPipe/NewPipe/issues/13508
 -keep class org.ocpsoft.prettytime.i18n.Resources* { *; }
->>>>>>> origin/newpipe
