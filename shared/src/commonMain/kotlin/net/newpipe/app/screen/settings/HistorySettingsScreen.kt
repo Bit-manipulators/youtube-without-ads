@@ -267,6 +267,7 @@ fun HistorySettingsScreenContent(
             )
         }
     }
+}
 
     if (pendingClear != null) {
         ClearDataConfirmationDialog(
