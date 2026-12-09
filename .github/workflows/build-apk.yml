@@ -42,7 +42,7 @@ jobs:
         ADFREEYT_STORE_PASSWORD: ${{ secrets.ADFREEYT_STORE_PASSWORD }}
         ADFREEYT_KEY_ALIAS: ${{ secrets.ADFREEYT_KEY_ALIAS }}
         ADFREEYT_KEY_PASSWORD: ${{ secrets.ADFREEYT_KEY_PASSWORD }}
-      run: ./gradlew assembleContinuous --stacktrace -DskipFormatKtlint -x test -x lint
+      run: ./gradlew assembleContinuous --stacktrace -DskipFormatKtlint -x test -x lint --no-configuration-cache --no-build-cache
 
     - name: Prepare Release Asset
       id: prepare_release
