@@ -1,0 +1,47 @@
+name: "Code Scanning - CodeQL"
+
+on:
+  push:
+    branches: [ "newpipe" ]
+  pull_request:
+    branches: [ "newpipe" ]
+  schedule:
+    - cron: "0 9 * * 1"
+
+jobs:
+  analyze:
+    name: Analyze
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+
+    strategy:
+      fail-fast: false
+      matrix:
+        language: [ "kotlin", "java" ]
+        # CodeQL supports multiple languages; run each in parallel.
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@v4
+        with:
+          languages: ${{ matrix.language }}
+          queries: +security-and-quality
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v5
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+          cache: gradle
+
+      - name: Build
+        run: ./gradlew compileDebugKotlin --stacktrace -DskipFormatKtlint -x test -x lint
+
+      - name: Perform CodeQL Analysis
+        uses: github/codeql-action/analyze@v4

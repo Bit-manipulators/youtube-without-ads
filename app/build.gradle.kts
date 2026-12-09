@@ -49,9 +49,9 @@ configure<ApplicationExtension> {
             version = release(NEWPIPE_VERSION_SDK_TARGET)
         }
 
-        versionCode = 1044
+        versionCode = NEWPIPE_VERSION_CODE
 
-        versionName = "4.16.0"
+        versionName = NEWPIPE_VERSION_NAME
         System.getProperty("versionNameSuffix")?.let { versionNameSuffix = it }
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -60,9 +60,27 @@ configure<ApplicationExtension> {
     signingConfigs {
         create("release") {
             storeFile = file("release.keystore")
-            storePassword = "adfreeyt"
-            keyAlias = "adfreeyt"
-            keyPassword = "adfreeyt"
+            val storePassword = (System.getenv("ADFREEYT_STORE_PASSWORD")
+                ?: project.findProperty("ADFREEYT_STORE_PASSWORD") as? String
+                ?: "")
+                .toString()
+            val keyAlias = (System.getenv("ADFREEYT_KEY_ALIAS")
+                ?: project.findProperty("ADFREEYT_KEY_ALIAS") as? String
+                ?: "adfreeyt")
+                .toString()
+            val keyPassword = (System.getenv("ADFREEYT_KEY_PASSWORD")
+                ?: project.findProperty("ADFREEYT_KEY_PASSWORD") as? String
+                ?: "")
+                .toString()
+
+            // Configure signing only when credentials are provided (CI/local release).
+            // Without credentials, builds fall back to the default debug keystore and
+            // unsigned APKs are produced — never hardcode passwords here.
+            if (storePassword.isNotEmpty() && keyPassword.isNotEmpty()) {
+                this.storePassword = storePassword
+                this.keyAlias = keyAlias
+                this.keyPassword = keyPassword
+            }
         }
     }
 

@@ -32,3 +32,15 @@ node_modules/
 !*.xcodeproj/project.xcworkspace/
 !*.xcworkspace/contents.xcworkspacedata
 **/xcshareddata/WorkspaceSettings.xcsettings
+
+# Signing / release artifacts (never commit keystores or passwords)
+*.keystore
+*.jks
+*.keys
+release.keystore
+signing-config.gradle
+*signing*
+
+# Built APK outputs (do not commit binaries)
+app/build/outputs/apk/
+release-output/

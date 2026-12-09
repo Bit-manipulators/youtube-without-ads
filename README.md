@@ -156,6 +156,21 @@ cd youtube-without-ads
 
 The output APK will be generated at `app/build/outputs/apk/continuous/app-continuous.apk`.
 
+### Signing & Security
+
+Release builds are signed with a keystore that is **not committed** to this repository. To sign a release locally, provide the credentials via environment variables or Gradle properties:
+
+```bash
+export ADFREEYT_STORE_PASSWORD=<store-password>
+export ADFREEYT_KEY_ALIAS=<key-alias>
+export ADFREEYT_KEY_PASSWORD=<key-password>
+./gradlew assembleRelease
+```
+
+Without credentials, builds fall back to the default debug keystore and produce unsigned APKs.
+
+See [SECURITY.md](SECURITY.md) for the vulnerability reporting policy and supply-chain notes.
+
 ---
 
 ## 📜 License & Credits

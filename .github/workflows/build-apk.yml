@@ -28,7 +28,19 @@ jobs:
     - name: Ensure gradlew is executable
       run: chmod +x ./gradlew
 
+    - name: Configure release signing
+      env:
+        ADFREEYT_KEYSTORE_B64: ${{ secrets.ADFREEYT_KEYSTORE_B64 }}
+      if: env.ADFREEYT_KEYSTORE_B64 != ''
+      run: |
+        echo "${ADFREEYT_KEYSTORE_B64}" | base64 -d > app/release.keystore
+        echo "Keystore restored to app/release.keystore"
+
     - name: Build APK
+      env:
+        ADFREEYT_STORE_PASSWORD: ${{ secrets.ADFREEYT_STORE_PASSWORD }}
+        ADFREEYT_KEY_ALIAS: ${{ secrets.ADFREEYT_KEY_ALIAS }}
+        ADFREEYT_KEY_PASSWORD: ${{ secrets.ADFREEYT_KEY_PASSWORD }}
       run: ./gradlew assembleContinuous --stacktrace -DskipFormatKtlint -x test -x lint
 
     - name: Prepare Release Asset
