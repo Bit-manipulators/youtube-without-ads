@@ -1,24 +1,3 @@
-<<<<<<< HEAD
-plugins {
-    alias(libs.plugins.android.application)
-    alias(libs.plugins.kotlin.android)
-}
-
-android {
-    namespace = "com.adfree.youtube"
-    compileSdk = 34
-
-    defaultConfig {
-        applicationId = "com.adfree.youtube"
-        minSdk = 24
-        targetSdk = 34
-        versionCode = 9
-        versionName = "2.1.0"
-
-        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        ndk {
-            abiFilters.addAll(listOf("arm64-v8a", "armeabi-v7a", "x86_64"))
-=======
 /*
  * SPDX-FileCopyrightText: 2025 NewPipe e.V. <https://newpipe-ev.de>
  * SPDX-License-Identifier: GPL-3.0-or-later
@@ -102,15 +81,10 @@ configure<ApplicationExtension> {
                 this.keyAlias = keyAlias
                 this.keyPassword = keyPassword
             }
->>>>>>> origin/newpipe
         }
     }
 
     buildTypes {
-<<<<<<< HEAD
-        release {
-            isMinifyEnabled = false
-=======
         debug {
             isDebuggable = true
             signingConfig = signingConfigs.getByName("release")
@@ -122,28 +96,11 @@ configure<ApplicationExtension> {
             resValue("string", "app_name", "AdFreeYT")
             isMinifyEnabled = true
             isShrinkResources = true
->>>>>>> origin/newpipe
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
         }
-<<<<<<< HEAD
-    }
-    compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_17
-        targetCompatibility = JavaVersion.VERSION_17
-    }
-    kotlinOptions {
-        jvmTarget = "17"
-    }
-    buildFeatures {
-        viewBinding = true
-    }
-    packaging {
-        jniLibs {
-            useLegacyPackaging = true
-=======
 
         register("continuous") {
             initWith(getByName("release"))
@@ -190,19 +147,10 @@ configure<ApplicationExtension> {
                 "META-INF/CHANGES",
                 "META-INF/COPYRIGHT" // "COPYRIGHT" belongs to RxJava...
             )
->>>>>>> origin/newpipe
         }
     }
 }
 
-<<<<<<< HEAD
-dependencies {
-    implementation(libs.androidx.core.ktx)
-    implementation(libs.androidx.appcompat)
-    implementation(libs.material)
-    implementation(libs.androidx.swiperefreshlayout)
-    implementation(libs.geckoview)
-=======
 room3 {
     schemaDirectory("$projectDir/schemas")
 }
@@ -408,5 +356,4 @@ aboutLibraries {
             Pattern.compile("^com\\.evernote:android-state$")
         )
     }
->>>>>>> origin/newpipe
 }
