@@ -34,6 +34,7 @@ import net.newpipe.app.composable.PreferenceCategoryTitle
 import net.newpipe.app.composable.PreferenceRow
 import net.newpipe.app.composable.SwitchPreference
 import net.newpipe.app.composable.TopAppBar
+import net.newpipe.app.composable.GlassBox
 import net.newpipe.app.navigation.Navigator
 import net.newpipe.app.platform.ContentActions
 import net.newpipe.app.preferences.ContentPreferences.DEFAULT_FEED_UPDATE_THRESHOLD
@@ -293,13 +294,17 @@ fun ContentSettingsScreenContent(
         },
         snackbarHost = { SnackbarHost(snackbarHostState) }
     ) { paddingValues ->
-        Column(
+        GlassBox(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(top = paddingValues.calculateTopPadding())
-                .verticalScroll(rememberScrollState())
                 .padding(WindowInsets.navigationBars.asPaddingValues())
         ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+            ) {
             if (usesSystemAppLanguageSettings) {
                 PreferenceRow(
                     title = stringResource(Res.string.app_language_title),

@@ -34,6 +34,7 @@ import kotlinx.coroutines.launch
 import net.newpipe.app.composable.NotificationActionSlot
 import net.newpipe.app.composable.SwitchPreference
 import net.newpipe.app.composable.TopAppBar
+import net.newpipe.app.composable.GlassBox
 import net.newpipe.app.model.NotificationAction
 import net.newpipe.app.navigation.Navigator
 import net.newpipe.app.platform.NotificationActions
@@ -139,13 +140,17 @@ fun PlayerNotificationSettingsScreenContent(
         },
         snackbarHost = { SnackbarHost(snackbarHostState) }
     ) { paddingValues ->
-        Column(
+        GlassBox(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(top = paddingValues.calculateTopPadding())
-                .verticalScroll(rememberScrollState())
                 .padding(WindowInsets.navigationBars.asPaddingValues())
         ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+            ) {
             SwitchPreference(
                 title = stringResource(Res.string.notification_scale_to_square_image_title),
                 summary = stringResource(Res.string.notification_scale_to_square_image_summary),

@@ -55,7 +55,7 @@ import org.schabi.newpipe.views.ScrollableTabLayout;
 import java.util.ArrayList;
 import java.util.List;
 
-public class MainFragment extends BaseFragment implements TabLayout.OnTabSelectedListener {
+public class MainFragment extends BaseFragment implements TabLayout.OnTabSelectedListener, BackPressable {
     private static int pendingTabPosition = -1;
 
     public static void setPendingTab(final int position) {
@@ -327,6 +327,17 @@ public class MainFragment extends BaseFragment implements TabLayout.OnTabSelecte
 
     public int getSelectedTab() {
         return binding != null && binding.pager != null ? binding.pager.getCurrentItem() : 0;
+    }
+
+    @Override
+    public boolean onBackPressed() {
+        // When on the History tab, pressing back should return to the Home tab
+        // instead of closing the app
+        if (isCurrentTabHistory()) {
+            setSelectedTab(0);
+            return true;
+        }
+        return false;
     }
 
     public void commitPlaylistTabs() {

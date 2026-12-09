@@ -80,6 +80,14 @@ public final class InfoItemDialog {
                 .setItems(items, action)
                 .create();
 
+        // Apply glassmorphism background to the dialog window
+        final var window = dialog.getWindow();
+        if (window != null) {
+            window.setBackgroundDrawableResource(
+                org.schabi.newpipe.R.drawable.bg_glass_dialog_dark);
+            window.setDimAmount(0.6f);
+        }
+
     }
 
     public void show() {

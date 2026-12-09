@@ -36,6 +36,7 @@ import kotlinx.coroutines.launch
 import net.newpipe.app.composable.PreferenceRow
 import net.newpipe.app.composable.TopAppBar
 import net.newpipe.app.composable.noFileManagerMessage
+import net.newpipe.app.composable.GlassBox
 import net.newpipe.app.model.BackupFile
 import net.newpipe.app.model.SettingsFormat
 import net.newpipe.app.navigation.Navigator
@@ -219,13 +220,17 @@ fun BackupRestoreSettingsScreenContent(
         },
         snackbarHost = { SnackbarHost(snackbarHostState) }
     ) { paddingValues ->
-        Column(
+        GlassBox(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(top = paddingValues.calculateTopPadding())
-                .verticalScroll(rememberScrollState())
                 .padding(WindowInsets.navigationBars.asPaddingValues())
         ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+            ) {
             PreferenceRow(
                 title = stringResource(Res.string.import_data_title),
                 summary = stringResource(Res.string.import_data_summary),
