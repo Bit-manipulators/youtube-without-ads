@@ -78,6 +78,7 @@ import org.schabi.newpipe.local.feed.item.StreamItem
 import org.schabi.newpipe.local.feed.service.FeedLoadService
 import org.schabi.newpipe.local.subscription.SubscriptionManager
 import org.schabi.newpipe.util.DeviceUtils
+import org.schabi.newpipe.util.ExtractorHelper
 import org.schabi.newpipe.util.Localization
 import org.schabi.newpipe.util.NavigationHelper
 import org.schabi.newpipe.util.ThemeHelper.getGridSpanCountStreams
@@ -490,6 +491,11 @@ class FeedFragment : BaseStateFragment<FeedState>() {
             }
         }
 
+        // Pre-extract stream info for the first few feed items in the background
+        // so that the stream info is cached by the time the user clicks on a video,
+        // reducing video start-up delay.
+        preloadStreamInfo(loadedState.items.take(5))
+
         listState?.run {
             feedBinding.itemsList.layoutManager?.onRestoreInstanceState(listState)
             listState = null
@@ -744,6 +750,37 @@ class FeedFragment : BaseStateFragment<FeedState>() {
             }
         )
         listState = null
+    }
+
+    /**
+     * Pre-extracts stream info for the given feed items in the background so that
+     * the stream info is cached by the time the user clicks on a video, reducing
+     * video start-up delay. Uses {@link ExtractorHelper#getStreamInfo} which
+     * respects the in-memory and disk cache.
+     */
+    private fun preloadStreamInfo(items: List<Item<*>>) {
+        val streamItems = items.filterIsInstance<StreamItem>()
+        if (streamItems.isEmpty()) return
+
+        disposables.add(
+            Single.fromCallable {
+                streamItems.forEach { item ->
+                    val stream = item.streamWithState.stream
+                    // forceLoad=false so cached info is used if available,
+                    // otherwise it fetches and caches for next time.
+                    // blockingGet() runs on the IO thread; result is ignored
+                    // because preloading is best-effort.
+                    ExtractorHelper.getStreamInfo(stream.serviceId, stream.url, false)
+                        .blockingGet()
+                }
+                Unit
+            }
+                .subscribeOn(Schedulers.io())
+                .subscribe(
+                    { /* preloading complete */ },
+                    { /* ignore errors - preloading is best-effort */ }
+                )
+        )
     }
 
     companion object {
