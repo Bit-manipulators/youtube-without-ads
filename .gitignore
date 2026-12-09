@@ -44,3 +44,4 @@ signing-config.gradle
 # Built APK outputs (do not commit binaries)
 app/build/outputs/apk/
 release-output/
+APKs/
