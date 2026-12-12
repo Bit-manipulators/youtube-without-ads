@@ -110,6 +110,23 @@ class FeedFragment : BaseStateFragment<FeedState>() {
 
     private var lastNewItemsCount = 0
 
+    // /////////////////////////////////////////////////////////////////////////
+    // Stream info preloading (fix buffering while scrolling)
+    // /////////////////////////////////////////////////////////////////////////
+
+    /**
+     * How many items ahead of the currently visible area to pre-extract stream info for.
+     * Prevents buffering when scrolling fast: by the time the user taps a video,
+     * its stream info is already cached.
+     */
+    private val PRELOAD_AHEAD = 12
+
+    /**
+     * The last feed position whose stream info was preloaded, so we don't re-preload.
+     * -1 means nothing preloaded yet.
+     */
+    private var lastPreloadedPosition = -1
+
     init {
         setHasOptionsMenu(true)
     }
@@ -154,6 +171,9 @@ class FeedFragment : BaseStateFragment<FeedState>() {
                 if (kotlin.math.abs(dy) > 8 && activity is MainActivity) {
                     if (dy > 0) {
                         (activity as MainActivity).setBarsVisible(false)
+                        // Pre-load upcoming items while scrolling down so videos are
+                        // already cached when tapped, preventing buffering.
+                        preloadUpcomingItems(recyclerView)
                     } else if (dy < 0) {
                         (activity as MainActivity).setBarsVisible(true)
                     }
@@ -491,10 +511,16 @@ class FeedFragment : BaseStateFragment<FeedState>() {
             }
         }
 
-        // Pre-extract stream info for the first few feed items in the background
+        // Reset preload tracking for the new feed load so we preload from the start again.
+        lastPreloadedPosition = -1
+
+        // Pre-extract stream info for the first batch of feed items in the background
         // so that the stream info is cached by the time the user clicks on a video,
-        // reducing video start-up delay.
-        preloadStreamInfo(loadedState.items.take(5))
+        // reducing video start-up delay. Additional items are preloaded on scroll
+        // (see the RecyclerView.OnScrollListener in onViewCreated) to prevent
+        // buffering when scrolling fast through the feed.
+        preloadStreamInfo(loadedState.items.take(PRELOAD_AHEAD))
+        lastPreloadedPosition = kotlin.math.min(PRELOAD_AHEAD - 1, loadedState.items.size - 1)
 
         listState?.run {
             feedBinding.itemsList.layoutManager?.onRestoreInstanceState(listState)
@@ -781,6 +807,35 @@ class FeedFragment : BaseStateFragment<FeedState>() {
                     { /* ignore errors - preloading is best-effort */ }
                 )
         )
+    }
+
+    /**
+     * Pre-extracts stream info for items coming into view as the user scrolls down.
+     * Prevents buffering when scrolling fast: items ahead of the visible area already
+     * have their stream info cached by the time the user taps them.
+     */
+    private fun preloadUpcomingItems(recyclerView: RecyclerView) {
+        val layoutManager = recyclerView.layoutManager ?: return
+        val lastVisible = layoutManager.findLastVisibleItemPosition()
+        if (lastVisible == RecyclerView.NO_POSITION || lastVisible <= lastPreloadedPosition) {
+            return
+        }
+
+        val start = lastPreloadedPosition.coerceAtLeast(0) + 1
+        val end = kotlin.math.min(lastVisible + PRELOAD_AHEAD, groupAdapter.itemCount - 1)
+        if (start > end) return
+
+        val itemsToPreload = mutableListOf<StreamItem>()
+        for (i in start..end) {
+            val item = groupAdapter.getItem(i)
+            if (item is StreamItem) {
+                itemsToPreload.add(item)
+            }
+        }
+        if (itemsToPreload.isNotEmpty()) {
+            preloadStreamInfo(itemsToPreload)
+            lastPreloadedPosition = end
+        }
     }
 
     companion object {

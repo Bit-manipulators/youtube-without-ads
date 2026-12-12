@@ -189,6 +189,11 @@
     <string name="artists">Artists</string>
     <string name="disabled">Disabled</string>
     <string name="clear">Clear</string>
+    <string name="voice_search">Voice search</string>
+    <string name="voice_search_listening">Listening…</string>
+    <string name="voice_search_no_permission">Microphone permission is required for voice search</string>
+    <string name="voice_search_no_result">No speech recognized, try again</string>
+    <string name="voice_search_unavailable">Voice search is not available on this device</string>
     <string name="best_resolution">Best resolution</string>
     <string name="undo">Undo</string>
     <string name="file_deleted">File deleted</string>
