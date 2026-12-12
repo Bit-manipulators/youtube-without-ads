@@ -835,12 +835,15 @@ class FeedFragment : BaseStateFragment<FeedState>() {
      * Prevents buffering when scrolling fast: items ahead of (and behind) the visible area
      * already have their stream info cached by the time the user taps them.
      * <p>
-     * Uses a debounce flag so that fast scrolling doesn't flood the network with extraction
-     * requests — only one preload batch runs at a time.
+     * Positions are always added to {@link #preloadedPositions} so that scrolling back up
+     * re-uses cached data instead of re-preloading. The actual network extraction is skipped
+     * while a batch is already in flight ({@link #isPreloading}) to avoid flooding the network.
+     * <p>
+     * When the user scrolls near the bottom and there are more items to load
+     * ({@link #hasMoreContentToLoad()}), a feed reload is triggered to fetch new content —
+     * giving an infinite home feed scrolling experience.
      */
     private fun preloadUpcomingItems(recyclerView: RecyclerView) {
-        if (isPreloading) return
-
         val layoutManager = recyclerView.layoutManager ?: return
         // findLastVisibleItemPosition() is on LinearLayoutManager (GridLayoutManager extends it)
         val lastVisible = (layoutManager as? androidx.recyclerview.widget.LinearLayoutManager)
@@ -852,17 +855,33 @@ class FeedFragment : BaseStateFragment<FeedState>() {
         val itemCount = groupAdapter.itemCount
         if (itemCount == 0) return
 
+        // /////////////////////////////////////////////////////////////////////////
+        // Infinite scrolling: load more content when near the bottom
+        // /////////////////////////////////////////////////////////////////////////
+        val visibleThreshold = 5
+        if (lastVisible >= itemCount - visibleThreshold && hasMoreContentToLoad()) {
+            triggerLoadMoreContent()
+        }
+
         // Determine the range to preload: from firstVisible - PRELOAD_AHEAD to
         // lastVisible + PRELOAD_AHEAD, clamped to valid indices.
         val start = kotlin.math.max(0, firstVisible - PRELOAD_AHEAD)
         val end = kotlin.math.min(itemCount - 1, lastVisible + PRELOAD_AHEAD)
 
+        // Always track positions in the set so scrolling back up re-uses cached data.
+        val positionsToTrack = mutableListOf<Int>()
         val positionsToPreload = mutableListOf<Int>()
         for (i in start..end) {
             if (i !in preloadedPositions) {
-                positionsToPreload.add(i)
+                positionsToTrack.add(i)
+                if (!isPreloading) {
+                    positionsToPreload.add(i)
+                }
             }
         }
+        // Mark all tracked positions as preloaded so we never re-preload them.
+        preloadedPositions.addAll(positionsToTrack)
+
         if (positionsToPreload.isEmpty()) return
 
         isPreloading = true
@@ -872,7 +891,6 @@ class FeedFragment : BaseStateFragment<FeedState>() {
             val item = groupAdapter.getItem(i)
             if (item is StreamItem) {
                 itemsToPreload.add(item)
-                preloadedPositions.add(i)
             }
         }
         if (itemsToPreload.isEmpty()) {
@@ -883,10 +901,41 @@ class FeedFragment : BaseStateFragment<FeedState>() {
         preloadStreamInfo(itemsToPreload)
 
         // Reset the debounce flag after a short delay so subsequent scrolls can preload more.
-        // The preload itself runs asynchronously on Schedulers.io().
         android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
             isPreloading = false
         }, 800)
+    }
+
+    /**
+     * Returns true if there is more feed content to load from the network.
+     * Checks the {@link FeedState.LoadedState#notLoadedCount} which tracks
+     * feed groups whose streams haven't been fetched yet.
+     */
+    private fun hasMoreContentToLoad(): Boolean {
+        val state = viewModel.stateLiveData.value
+        return if (state is FeedState.LoadedState) {
+            state.notLoadedCount > 0
+        } else {
+            false
+        }
+    }
+
+    /**
+     * Triggers a feed reload to fetch more content from the network.
+     * Used for infinite scrolling when the user reaches the bottom of the feed.
+     * Preserves the current scroll position so the user doesn't lose their place.
+     */
+    private fun triggerLoadMoreContent() {
+        if (isRefreshing) return
+        // Save scroll position before reload (reloadContent resets listState)
+        val savedListState = feedBinding.itemsList.layoutManager?.onSaveInstanceState()
+        reloadContent()
+        // Restore scroll position after a short delay (reload happens async)
+        feedBinding.itemsList.postDelayed({
+            savedListState?.let {
+                feedBinding.itemsList.layoutManager?.onRestoreInstanceState(it)
+            }
+        }, 500)
     }
 
     companion object {
