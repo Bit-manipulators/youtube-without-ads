@@ -50,6 +50,7 @@ import com.xwray.groupie.Item
 import com.xwray.groupie.OnItemClickListener
 import com.xwray.groupie.OnItemLongClickListener
 import io.reactivex.rxjava3.android.schedulers.AndroidSchedulers
+import io.reactivex.rxjava3.core.Flowable
 import io.reactivex.rxjava3.core.Single
 import io.reactivex.rxjava3.disposables.CompositeDisposable
 import io.reactivex.rxjava3.schedulers.Schedulers
@@ -115,17 +116,23 @@ class FeedFragment : BaseStateFragment<FeedState>() {
     // /////////////////////////////////////////////////////////////////////////
 
     /**
-     * How many items ahead of the currently visible area to pre-extract stream info for.
-     * Prevents buffering when scrolling fast: by the time the user taps a video,
-     * its stream info is already cached.
+     * How many items ahead/behind the currently visible area to pre-extract stream info for.
+     * Increased from 12 to 30 so that even during fast scrolling, the stream info
+     * is already cached by the time the user taps a video, preventing buffering.
      */
-    private val PRELOAD_AHEAD = 12
+    private val PRELOAD_AHEAD = 30
 
     /**
-     * The last feed position whose stream info was preloaded, so we don't re-preload.
-     * -1 means nothing preloaded yet.
+     * Set of feed positions whose stream info has been preloaded, so we don't re-preload.
+     * Using a Set (instead of a single position) allows preloading in both scroll directions.
      */
-    private var lastPreloadedPosition = -1
+    private val preloadedPositions = mutableSetOf<Int>()
+
+    /**
+     * Debounce flag: while a preload batch is in flight, skip triggering new ones
+     * to avoid flooding the network with extraction requests during fast scrolls.
+     */
+    private var isPreloading = false
 
     init {
         setHasOptionsMenu(true)
@@ -171,12 +178,12 @@ class FeedFragment : BaseStateFragment<FeedState>() {
                 if (kotlin.math.abs(dy) > 8 && activity is MainActivity) {
                     if (dy > 0) {
                         (activity as MainActivity).setBarsVisible(false)
-                        // Pre-load upcoming items while scrolling down so videos are
-                        // already cached when tapped, preventing buffering.
-                        preloadUpcomingItems(recyclerView)
                     } else if (dy < 0) {
                         (activity as MainActivity).setBarsVisible(true)
                     }
+                    // Pre-load items during scroll so that even fast scrolls
+                    // have stream info cached before the user taps a video.
+                    preloadUpcomingItems(recyclerView)
                 } else if (!recyclerView.canScrollVertically(-1) && activity is MainActivity) {
                     (activity as MainActivity).setBarsVisible(true)
                 }
@@ -190,6 +197,12 @@ class FeedFragment : BaseStateFragment<FeedState>() {
                     if (tryGetNewItemsLoadedButton()?.isVisible == true) {
                         hideNewItemsLoaded(true)
                     }
+                }
+
+                // When scrolling stops, preload upcoming items in both directions
+                // so that videos the user might tap next already have cached stream info.
+                if (newState == RecyclerView.SCROLL_STATE_IDLE) {
+                    preloadUpcomingItems(recyclerView)
                 }
             }
         })
@@ -512,15 +525,18 @@ class FeedFragment : BaseStateFragment<FeedState>() {
         }
 
         // Reset preload tracking for the new feed load so we preload from the start again.
-        lastPreloadedPosition = -1
+        preloadedPositions.clear()
+        isPreloading = false
 
         // Pre-extract stream info for the first batch of feed items in the background
         // so that the stream info is cached by the time the user clicks on a video,
-        // reducing video start-up delay. Additional items are preloaded on scroll
+        // reducing video start-up delay. Additional items are preloaded on scroll stop
         // (see the RecyclerView.OnScrollListener in onViewCreated) to prevent
         // buffering when scrolling fast through the feed.
         preloadStreamInfo(loadedState.items.take(PRELOAD_AHEAD))
-        lastPreloadedPosition = kotlin.math.min(PRELOAD_AHEAD - 1, loadedState.items.size - 1)
+        for (i in 0 until kotlin.math.min(PRELOAD_AHEAD, loadedState.items.size)) {
+            preloadedPositions.add(i)
+        }
 
         listState?.run {
             feedBinding.itemsList.layoutManager?.onRestoreInstanceState(listState)
@@ -789,18 +805,17 @@ class FeedFragment : BaseStateFragment<FeedState>() {
         if (streamItems.isEmpty()) return
 
         disposables.add(
-            Single.fromCallable {
-                streamItems.forEach { item ->
+            Flowable.fromIterable(streamItems)
+                // Extract stream info in parallel (max 5 concurrent) so that
+                // preloading 30+ items doesn't take minutes sequentially.
+                .flatMap({ item ->
                     val stream = item.streamWithState.stream
                     // forceLoad=false so cached info is used if available,
                     // otherwise it fetches and caches for next time.
-                    // blockingGet() runs on the IO thread; result is ignored
-                    // because preloading is best-effort.
                     ExtractorHelper.getStreamInfo(stream.serviceId, stream.url, false)
-                        .blockingGet()
-                }
-                Unit
-            }
+                        .toFlowable()
+                        .onErrorResumeNext(Flowable.empty()) // ignore errors - best-effort
+                }, maxConcurrency = 5)
                 .subscribeOn(Schedulers.io())
                 .subscribe(
                     { /* preloading complete */ },
@@ -814,30 +829,63 @@ class FeedFragment : BaseStateFragment<FeedState>() {
      * Prevents buffering when scrolling fast: items ahead of the visible area already
      * have their stream info cached by the time the user taps them.
      */
+    /**
+     * Pre-extracts stream info for items around the currently visible area as the user scrolls.
+     * Prevents buffering when scrolling fast: items ahead of (and behind) the visible area
+     * already have their stream info cached by the time the user taps them.
+     * <p>
+     * Uses a debounce flag so that fast scrolling doesn't flood the network with extraction
+     * requests — only one preload batch runs at a time.
+     */
     private fun preloadUpcomingItems(recyclerView: RecyclerView) {
+        if (isPreloading) return
+
         val layoutManager = recyclerView.layoutManager ?: return
         // findLastVisibleItemPosition() is on LinearLayoutManager (GridLayoutManager extends it)
         val lastVisible = (layoutManager as? androidx.recyclerview.widget.LinearLayoutManager)
                 ?.findLastVisibleItemPosition() ?: RecyclerView.NO_POSITION
-        if (lastVisible == RecyclerView.NO_POSITION || lastVisible <= lastPreloadedPosition) {
-            return
-        }
+        val firstVisible = (layoutManager as? androidx.recyclerview.widget.LinearLayoutManager)
+                ?.findFirstVisibleItemPosition() ?: 0
+        if (lastVisible == RecyclerView.NO_POSITION) return
 
-        val start = lastPreloadedPosition.coerceAtLeast(0) + 1
-        val end = kotlin.math.min(lastVisible + PRELOAD_AHEAD, groupAdapter.itemCount - 1)
-        if (start > end) return
+        val itemCount = groupAdapter.itemCount
+        if (itemCount == 0) return
+
+        // Determine the range to preload: from firstVisible - PRELOAD_AHEAD to
+        // lastVisible + PRELOAD_AHEAD, clamped to valid indices.
+        val start = kotlin.math.max(0, firstVisible - PRELOAD_AHEAD)
+        val end = kotlin.math.min(itemCount - 1, lastVisible + PRELOAD_AHEAD)
+
+        val positionsToPreload = mutableListOf<Int>()
+        for (i in start..end) {
+            if (i !in preloadedPositions) {
+                positionsToPreload.add(i)
+            }
+        }
+        if (positionsToPreload.isEmpty()) return
+
+        isPreloading = true
 
         val itemsToPreload = mutableListOf<StreamItem>()
-        for (i in start..end) {
+        for (i in positionsToPreload) {
             val item = groupAdapter.getItem(i)
             if (item is StreamItem) {
                 itemsToPreload.add(item)
+                preloadedPositions.add(i)
             }
         }
-        if (itemsToPreload.isNotEmpty()) {
-            preloadStreamInfo(itemsToPreload)
-            lastPreloadedPosition = end
+        if (itemsToPreload.isEmpty()) {
+            isPreloading = false
+            return
         }
+
+        preloadStreamInfo(itemsToPreload)
+
+        // Reset the debounce flag after a short delay so subsequent scrolls can preload more.
+        // The preload itself runs asynchronously on Schedulers.io().
+        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+            isPreloading = false
+        }, 800)
     }
 
     companion object {
