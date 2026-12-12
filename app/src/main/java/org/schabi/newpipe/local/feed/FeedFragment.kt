@@ -816,7 +816,9 @@ class FeedFragment : BaseStateFragment<FeedState>() {
      */
     private fun preloadUpcomingItems(recyclerView: RecyclerView) {
         val layoutManager = recyclerView.layoutManager ?: return
-        val lastVisible = layoutManager.findLastVisibleItemPosition()
+        // findLastVisibleItemPosition() is on LinearLayoutManager (GridLayoutManager extends it)
+        val lastVisible = (layoutManager as? androidx.recyclerview.widget.LinearLayoutManager)
+                ?.findLastVisibleItemPosition() ?: RecyclerView.NO_POSITION
         if (lastVisible == RecyclerView.NO_POSITION || lastVisible <= lastPreloadedPosition) {
             return
         }
