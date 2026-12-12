@@ -67,6 +67,7 @@ import org.schabi.newpipe.error.ErrorUtil
 import org.schabi.newpipe.error.UserAction
 import org.schabi.newpipe.extractor.exceptions.AccountTerminatedException
 import org.schabi.newpipe.extractor.exceptions.ContentNotAvailableException
+import org.schabi.newpipe.extractor.StreamInfo
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
 import org.schabi.newpipe.extractor.utils.Utils.isNullOrEmpty
 import org.schabi.newpipe.fragments.BaseStateFragment
@@ -814,7 +815,7 @@ class FeedFragment : BaseStateFragment<FeedState>() {
                     // otherwise it fetches and caches for next time.
                     ExtractorHelper.getStreamInfo(stream.serviceId, stream.url, false)
                         .toFlowable()
-                        .onErrorResumeNext(Flowable.empty()) // ignore errors - best-effort
+                        .onErrorResumeNext { _: Throwable -> Flowable.empty<StreamInfo>() } // ignore errors - best-effort
                 }, maxConcurrency = 5)
                 .subscribeOn(Schedulers.io())
                 .subscribe(
