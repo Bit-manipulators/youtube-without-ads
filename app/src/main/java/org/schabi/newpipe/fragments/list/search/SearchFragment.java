@@ -6,6 +6,7 @@ import static org.schabi.newpipe.ktx.ViewUtils.animate;
 import static org.schabi.newpipe.util.ExtractorHelper.showMetaInfoInTextView;
 import static java.util.Arrays.asList;
 
+import android.animation.Animator;
 import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
@@ -41,6 +42,7 @@ import android.view.animation.DecelerateInterpolator;
 import android.view.inputmethod.EditorInfo;
 import android.widget.EditText;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -61,6 +63,7 @@ import androidx.recyclerview.widget.ItemTouchHelper;
 import androidx.recyclerview.widget.RecyclerView;
 
 import com.evernote.android.state.State;
+import com.google.android.material.snackbar.Snackbar;
 
 import org.schabi.newpipe.MainActivity;
 import org.schabi.newpipe.R;
@@ -193,7 +196,9 @@ public class SearchFragment extends BaseListFragment<SearchInfo, ListExtractor.I
     /* Voice search */
     private SpeechRecognizer speechRecognizer;
     private boolean isVoiceListening = false;
-    private Handler voiceHandler = new Handler(Looper.getMainLooper());
+    private final Handler voiceHandler = new Handler(Looper.getMainLooper());
+    @Nullable
+    private Animator voicePulseAnimator;
     private static final int PERMISSION_REQUEST_RECORD_AUDIO = 1002;
 
     private boolean suggestionsPanelVisible = false;
@@ -839,9 +844,7 @@ public class SearchFragment extends BaseListFragment<SearchInfo, ListExtractor.I
         }
 
         if (!SpeechRecognizer.isRecognitionAvailable(requireContext())) {
-            showSnackBarError(new ErrorInfo(
-                    new Exception(getString(R.string.voice_search_unavailable)),
-                    null, null, 0));
+            showVoiceSearchMessage(getString(R.string.voice_search_unavailable));
             return;
         }
 
@@ -863,13 +866,29 @@ public class SearchFragment extends BaseListFragment<SearchInfo, ListExtractor.I
      */
     private void stopVoiceSearch() {
         isVoiceListening = false;
-        searchVoice.setSelected(false);
+        voiceHandler.removeCallbacksAndMessages(null);
+        if (searchVoice != null) {
+            searchVoice.setSelected(false);
+        }
         stopPulseAnimation();
         if (speechRecognizer != null) {
-            speechRecognizer.stopListening();
-            speechRecognizer.cancel();
-            speechRecognizer.destroy();
+            try {
+                speechRecognizer.stopListening();
+                speechRecognizer.cancel();
+                speechRecognizer.destroy();
+            } catch (final Exception e) {
+                Log.w(TAG, "Error stopping SpeechRecognizer", e);
+            }
             speechRecognizer = null;
+        }
+    }
+
+    private void showVoiceSearchMessage(@NonNull final String message) {
+        final View view = getView();
+        if (isAdded() && view != null) {
+            Snackbar.make(view, message, Snackbar.LENGTH_SHORT).show();
+        } else if (getContext() != null) {
+            Toast.makeText(getContext(), message, Toast.LENGTH_SHORT).show();
         }
     }
 
@@ -907,15 +926,17 @@ public class SearchFragment extends BaseListFragment<SearchInfo, ListExtractor.I
             @Override
             public void onError(final int error) {
                 stopVoiceSearch();
+                if (!isAdded() || getContext() == null) {
+                    return;
+                }
                 String message = getString(R.string.voice_search_no_result);
                 switch (error) {
                     case SpeechRecognizer.ERROR_NO_MATCH:
-                        message = getString(R.string.voice_search_no_result);
-                        break;
                     case SpeechRecognizer.ERROR_SPEECH_TIMEOUT:
                         message = getString(R.string.voice_search_no_result);
                         break;
                     case SpeechRecognizer.ERROR_NETWORK:
+                    case SpeechRecognizer.ERROR_NETWORK_TIMEOUT:
                         message = "Network error, try again";
                         break;
                     case SpeechRecognizer.ERROR_RECOGNIZER_BUSY:
@@ -924,15 +945,21 @@ public class SearchFragment extends BaseListFragment<SearchInfo, ListExtractor.I
                     case SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS:
                         message = getString(R.string.voice_search_no_permission);
                         break;
+                    default:
+                        break;
                 }
-                showSnackBarError(new ErrorInfo(new Exception(message), null, null, 0));
+                showVoiceSearchMessage(message);
             }
 
             @Override
             public void onResults(final Bundle results) {
                 stopVoiceSearch();
-                final ArrayList<String> matches =
-                        results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
+                if (!isAdded() || getContext() == null) {
+                    return;
+                }
+                final ArrayList<String> matches = results != null
+                        ? results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                        : null;
                 if (matches != null && !matches.isEmpty()) {
                     final String spoken = matches.get(0);
                     if (searchEditText != null) {
@@ -940,11 +967,13 @@ public class SearchFragment extends BaseListFragment<SearchInfo, ListExtractor.I
                         searchEditText.setSelection(searchEditText.getText().length());
                     }
                     // Auto-run the search after a short delay so the user sees the text first
-                    voiceHandler.postDelayed(() -> search(spoken, new String[0], ""), 400);
+                    voiceHandler.postDelayed(() -> {
+                        if (isAdded()) {
+                            search(spoken, new String[0], "");
+                        }
+                    }, 400);
                 } else {
-                    showSnackBarError(new ErrorInfo(
-                            new Exception(getString(R.string.voice_search_no_result)),
-                            null, null, 0));
+                    showVoiceSearchMessage(getString(R.string.voice_search_no_result));
                 }
             }
 
@@ -964,13 +993,17 @@ public class SearchFragment extends BaseListFragment<SearchInfo, ListExtractor.I
      * Start the cool pulsing animation on the mic button while speaking.
      */
     private void startPulseAnimation() {
-        if (searchVoice == null) return;
+        if (searchVoice == null) {
+            return;
+        }
         try {
-            android.animation.Animator pulse =
-                    android.animation.AnimatorInflater.loadAnimator(
-                            requireContext(), R.animator.voice_mic_pulse);
-            pulse.setTarget(searchVoice);
-            pulse.start();
+            if (voicePulseAnimator != null) {
+                voicePulseAnimator.cancel();
+            }
+            voicePulseAnimator = android.animation.AnimatorInflater.loadAnimator(
+                    requireContext(), R.animator.voice_mic_pulse);
+            voicePulseAnimator.setTarget(searchVoice);
+            voicePulseAnimator.start();
         } catch (final Exception e) {
             // Fallback: simple selected-state visual
             searchVoice.setAlpha(0.7f);
@@ -981,7 +1014,13 @@ public class SearchFragment extends BaseListFragment<SearchInfo, ListExtractor.I
      * Stop the pulsing animation and restore the mic button's normal look.
      */
     private void stopPulseAnimation() {
-        if (searchVoice == null) return;
+        if (voicePulseAnimator != null) {
+            voicePulseAnimator.cancel();
+            voicePulseAnimator = null;
+        }
+        if (searchVoice == null) {
+            return;
+        }
         searchVoice.animate().cancel();
         searchVoice.setAlpha(1.0f);
         searchVoice.setScaleX(1.0f);
@@ -998,9 +1037,7 @@ public class SearchFragment extends BaseListFragment<SearchInfo, ListExtractor.I
                     && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
                 startVoiceSearch();
             } else {
-                showSnackBarError(new ErrorInfo(
-                        new Exception(getString(R.string.voice_search_no_permission)),
-                        null, null, 0));
+                showVoiceSearchMessage(getString(R.string.voice_search_no_permission));
             }
         }
     }

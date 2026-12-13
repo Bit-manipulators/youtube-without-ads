@@ -19,6 +19,7 @@ import androidx.work.workDataOf
 import com.grack.nanojson.JsonParser
 import com.grack.nanojson.JsonParserException
 import java.io.IOException
+import java.util.UUID
 import org.schabi.newpipe.extractor.downloader.Response
 import org.schabi.newpipe.extractor.exceptions.ReCaptchaException
 import org.schabi.newpipe.util.ReleaseVersionUtil
@@ -57,10 +58,13 @@ class NewVersionWorker(
         }
 
         // Store latest version info so MainActivity can show an in-app update prompt
-        prefs.edit()
+        val editor = prefs.edit()
             .putString("latest_available_version", versionName)
             .putString("latest_available_apk_url", apkLocationUrl)
-            .apply()
+        if (inputData.getBoolean(IS_MANUAL, false)) {
+            editor.remove("dismissed_update_version")
+        }
+        editor.apply()
 
         // A pending intent to open the apk location url in the browser.
         val intent = Intent(Intent.ACTION_VIEW, (apkLocationUrl ?: GITHUB_RELEASES_LATEST_PAGE).toUri())
@@ -167,7 +171,7 @@ class NewVersionWorker(
         private val DEBUG = MainActivity.DEBUG
         private val TAG = NewVersionWorker::class.java.simpleName
         private const val GITHUB_RELEASES_API_URL = "https://api.github.com/repos/Bit-manipulators/youtube-without-ads/releases/latest"
-        private const val GITHUB_RELEASES_LATEST_PAGE = "https://github.com/Bit-manipulators/youtube-without-ads/releases/latest"
+        const val GITHUB_RELEASES_LATEST_PAGE = "https://github.com/Bit-manipulators/youtube-without-ads/releases/latest"
         private const val IS_MANUAL = "isManual"
 
         /**
@@ -185,10 +189,16 @@ class NewVersionWorker(
          */
         @JvmStatic
         fun enqueueNewVersionCheckingWork(context: Context, isManual: Boolean) {
+            enqueueNewVersionCheckingWorkWithId(context, isManual)
+        }
+
+        @JvmStatic
+        fun enqueueNewVersionCheckingWorkWithId(context: Context, isManual: Boolean): UUID {
             val workRequest = OneTimeWorkRequestBuilder<NewVersionWorker>()
                 .setInputData(workDataOf(IS_MANUAL to isManual))
                 .build()
             WorkManager.getInstance(context).enqueue(workRequest)
+            return workRequest.id
         }
     }
 }

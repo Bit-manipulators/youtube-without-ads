@@ -21,6 +21,7 @@ package org.schabi.newpipe.util;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.net.Uri;
 import android.util.Base64;
 import android.util.Log;
 
@@ -30,6 +31,8 @@ import androidx.collection.LruCache;
 
 import org.schabi.newpipe.MainActivity;
 import org.schabi.newpipe.extractor.Info;
+import org.schabi.newpipe.extractor.stream.Stream;
+import org.schabi.newpipe.extractor.stream.StreamInfo;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -37,7 +40,11 @@ import java.io.IOException;
 import java.io.ObjectInputStream;
 import java.io.ObjectOutputStream;
 import java.io.Serializable;
+import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Cache for extracted info objects (stream, channel, playlist, etc.).
@@ -70,7 +77,11 @@ public final class InfoCache {
 
     private static final String PREF_NAME = "newpipe_info_cache";
     private static final String PREF_KEY_PREFIX = "cached_info_";
+    private static final String STREAM_CACHE_KEY_MARKER = ":" + Type.STREAM.ordinal() + ":";
+    private static final long STREAM_CACHE_MAX_TTL_MILLIS = TimeUnit.MINUTES.toMillis(15);
+    private static final long URL_EXPIRE_SAFETY_MARGIN_MILLIS = TimeUnit.MINUTES.toMillis(2);
 
+    private final ExecutorService diskExecutor = Executors.newSingleThreadExecutor();
     private SharedPreferences diskPrefs;
 
     private InfoCache() {
@@ -91,7 +102,7 @@ public final class InfoCache {
         if (diskPrefs == null) {
             diskPrefs = context.getApplicationContext()
                     .getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
-            loadDiskCacheIntoMemory();
+            diskExecutor.execute(this::loadDiskCacheIntoMemory);
         }
     }
 
@@ -100,21 +111,41 @@ public final class InfoCache {
             return;
         }
         final Map<String, ?> all = diskPrefs.getAll();
+        final SharedPreferences.Editor cleanupEditor = diskPrefs.edit();
+        boolean hasCleanup = false;
         int loaded = 0;
         for (final Map.Entry<String, ?> entry : all.entrySet()) {
-            if (!entry.getKey().startsWith(PREF_KEY_PREFIX)) {
+            final String prefKey = entry.getKey();
+            if (!prefKey.startsWith(PREF_KEY_PREFIX)) {
                 continue;
             }
-            final String serialized = (String) entry.getValue();
-            if (serialized == null) {
+            final String cacheKey = prefKey.substring(PREF_KEY_PREFIX.length());
+            // Stream URLs are IP-bound and ephemeral; purge any persisted Type.STREAM entries
+            // to avoid HTTP 403 playback errors across restarts or network changes.
+            if (cacheKey.contains(STREAM_CACHE_KEY_MARKER)) {
+                cleanupEditor.remove(prefKey);
+                hasCleanup = true;
                 continue;
             }
-            final CacheData data = deserialize(serialized);
+            final Object rawValue = entry.getValue();
+            if (!(rawValue instanceof String)) {
+                continue;
+            }
+            final CacheData data = deserialize((String) rawValue);
             if (data != null && !data.isExpired()) {
-                final String key = entry.getKey().substring(PREF_KEY_PREFIX.length());
-                LRU_CACHE.put(key, data);
+                synchronized (LRU_CACHE) {
+                    if (LRU_CACHE.get(cacheKey) == null) {
+                        LRU_CACHE.put(cacheKey, data);
+                    }
+                }
                 loaded++;
+            } else {
+                cleanupEditor.remove(prefKey);
+                hasCleanup = true;
             }
+        }
+        if (hasCleanup) {
+            cleanupEditor.apply();
         }
         if (DEBUG) {
             Log.d(TAG, "loadDiskCacheIntoMemory() loaded " + loaded + " items from disk");
@@ -182,31 +213,83 @@ public final class InfoCache {
             Log.d(TAG, "putInfo() called with: info = [" + info + "]");
         }
 
-        final long expirationMillis = ServiceHelper.getCacheExpirationMillis(info.getServiceId());
+        final long expirationMillis = computeExpirationMillis(info, cacheType);
         final CacheData data;
         synchronized (LRU_CACHE) {
             data = new CacheData(info, expirationMillis);
             LRU_CACHE.put(keyOf(serviceId, url, cacheType), data);
         }
 
-        // Persist to disk asynchronously so extraction cache survives app restarts
-        if (diskPrefs != null && info instanceof Serializable) {
+        // Persist non-stream metadata to disk asynchronously. StreamInfo URLs are IP-bound
+        // and session-bound, so persisting them across restarts causes HTTP 403 errors.
+        if (diskPrefs != null && cacheType != Type.STREAM && info instanceof Serializable) {
             final String serialized = serialize(data);
             if (serialized != null) {
                 final String prefKey = PREF_KEY_PREFIX + keyOf(serviceId, url, cacheType);
-                new Thread(() -> {
+                diskExecutor.execute(() -> {
                     try {
-                        final SharedPreferences.Editor editor = diskPrefs.edit();
-                        editor.putString(prefKey, serialized);
-                        editor.apply();
+                        diskPrefs.edit().putString(prefKey, serialized).apply();
                     } catch (final Exception e) {
                         if (DEBUG) {
                             Log.w(TAG, "Failed to persist cache to disk", e);
                         }
                     }
-                }).start();
+                });
             }
         }
+    }
+
+    private static long computeExpirationMillis(@NonNull final Info info,
+                                                @NonNull final Type cacheType) {
+        long expirationMillis = ServiceHelper.getCacheExpirationMillis(info.getServiceId());
+        if (cacheType != Type.STREAM) {
+            return expirationMillis;
+        }
+        expirationMillis = Math.min(expirationMillis, STREAM_CACHE_MAX_TTL_MILLIS);
+        if (info instanceof StreamInfo) {
+            final StreamInfo streamInfo = (StreamInfo) info;
+            final long now = System.currentTimeMillis();
+            final long earliestUrlExpiry = Math.min(
+                    earliestStreamExpiryMillis(streamInfo.getAudioStreams()),
+                    Math.min(
+                            earliestStreamExpiryMillis(streamInfo.getVideoStreams()),
+                            earliestStreamExpiryMillis(streamInfo.getVideoOnlyStreams())));
+            if (earliestUrlExpiry != Long.MAX_VALUE) {
+                final long remaining = earliestUrlExpiry - now - URL_EXPIRE_SAFETY_MARGIN_MILLIS;
+                expirationMillis = Math.max(0L, Math.min(expirationMillis, remaining));
+            }
+        }
+        return expirationMillis;
+    }
+
+    private static long earliestStreamExpiryMillis(@Nullable final List<? extends Stream> streams) {
+        if (streams == null || streams.isEmpty()) {
+            return Long.MAX_VALUE;
+        }
+        long earliest = Long.MAX_VALUE;
+        for (final Stream stream : streams) {
+            if (stream == null || !stream.isUrl()) {
+                continue;
+            }
+            final String content = stream.getContent();
+            if (content == null || !content.contains("expire=")) {
+                continue;
+            }
+            try {
+                final String expireParam = Uri.parse(content).getQueryParameter("expire");
+                if (expireParam != null) {
+                    final long expireMillis = Long.parseLong(expireParam) * 1000L;
+                    if (expireMillis > 0 && expireMillis < earliest) {
+                        earliest = expireMillis;
+                    }
+                }
+            } catch (final Exception e) {
+                if (DEBUG) {
+                    Log.w(TAG, "Failed to parse stream expire parameter", e);
+                }
+            }
+        }
+        return earliest;
     }
 
     public void removeInfo(final int serviceId,
@@ -222,9 +305,7 @@ public final class InfoCache {
 
         if (diskPrefs != null) {
             final String prefKey = PREF_KEY_PREFIX + keyOf(serviceId, url, cacheType);
-            new Thread(() -> diskPrefs.edit()
-                    .remove(prefKey)
-                    .apply()).start();
+            diskExecutor.execute(() -> diskPrefs.edit().remove(prefKey).apply());
         }
     }
 
@@ -237,7 +318,7 @@ public final class InfoCache {
         }
 
         if (diskPrefs != null) {
-            new Thread(() -> {
+            diskExecutor.execute(() -> {
                 final SharedPreferences.Editor editor = diskPrefs.edit();
                 for (final String key : diskPrefs.getAll().keySet()) {
                     if (key.startsWith(PREF_KEY_PREFIX)) {
@@ -245,7 +326,7 @@ public final class InfoCache {
                     }
                 }
                 editor.apply();
-            }).start();
+            });
         }
     }
 

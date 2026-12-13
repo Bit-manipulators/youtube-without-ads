@@ -80,6 +80,7 @@ import com.google.android.exoplayer2.text.CueGroup;
 import com.google.android.exoplayer2.trackselection.DefaultTrackSelector;
 import com.google.android.exoplayer2.trackselection.MappingTrackSelector;
 import com.google.android.exoplayer2.upstream.DefaultBandwidthMeter;
+import com.google.android.exoplayer2.upstream.HttpDataSource;
 import com.google.android.exoplayer2.video.VideoSize;
 
 import org.schabi.newpipe.MainActivity;
@@ -121,6 +122,7 @@ import org.schabi.newpipe.player.ui.PopupPlayerUi;
 import org.schabi.newpipe.player.ui.VideoPlayerUi;
 import org.schabi.newpipe.util.DependentPreferenceHelper;
 import org.schabi.newpipe.util.ExtractorHelper;
+import org.schabi.newpipe.util.InfoCache;
 import org.schabi.newpipe.util.ListHelper;
 import org.schabi.newpipe.util.NavigationHelper;
 import org.schabi.newpipe.util.SerializedCache;
@@ -238,6 +240,8 @@ public final class Player implements PlaybackListener, Listener {
      */
     private boolean isAudioOnly = false;
     private boolean isPrepared = false;
+    @Nullable
+    private PlayQueueItem lastHttp403RetriedItem = null;
 
     /*//////////////////////////////////////////////////////////////////////////
     // UIs, listeners and disposables
@@ -613,6 +617,7 @@ public final class Player implements PlaybackListener, Listener {
         setPlaybackParameters(savedParameters.speed, savedParameters.pitch, playbackSkipSilence);
 
         playQueue = queue;
+        lastHttp403RetriedItem = null;
         playQueue.init();
         reloadPlayQueueManager();
 
@@ -1191,6 +1196,7 @@ public final class Player implements PlaybackListener, Listener {
         if (DEBUG) {
             Log.d(TAG, "onPrepared() called with: playWhenReady = [" + playWhenReady + "]");
         }
+        lastHttp403RetriedItem = null;
 
         UIs.call(PlayerUi::onPrepared);
     }
@@ -1572,8 +1578,14 @@ public final class Player implements PlaybackListener, Listener {
                 // switching to the buffering state
                 onBuffering();
                 break;
-            case ERROR_CODE_IO_INVALID_HTTP_CONTENT_TYPE:
             case ERROR_CODE_IO_BAD_HTTP_STATUS:
+                if (tryRecoverFromHttp403(error)) {
+                    isCatchableException = true;
+                } else if (!exoPlayerIsNull() && playQueue != null) {
+                    playQueue.error();
+                }
+                break;
+            case ERROR_CODE_IO_INVALID_HTTP_CONTENT_TYPE:
             case ERROR_CODE_IO_FILE_NOT_FOUND:
             case ERROR_CODE_IO_NO_PERMISSION:
             case ERROR_CODE_IO_CLEARTEXT_NOT_PERMITTED:
@@ -1609,6 +1621,38 @@ public final class Player implements PlaybackListener, Listener {
         if (fragmentListener != null) {
             fragmentListener.onPlayerError(error, isCatchableException);
         }
+    }
+
+    private boolean tryRecoverFromHttp403(@NonNull final PlaybackException error) {
+        if (!isHttp403Error(error) || playQueue == null) {
+            return false;
+        }
+        final PlayQueueItem failedItem = playQueue.getItem();
+        if (failedItem == null || failedItem == lastHttp403RetriedItem) {
+            return false;
+        }
+        Log.w(TAG, "HTTP 403 on stream playback, invalidating InfoCache and retrying: "
+                + failedItem.getUrl());
+        lastHttp403RetriedItem = failedItem;
+        InfoCache.getInstance().removeInfo(
+                failedItem.getServiceId(), failedItem.getUrl(), InfoCache.Type.STREAM);
+        if (isPrepared || failedItem.getRecoveryPosition() == PlayQueueItem.RECOVERY_UNSET) {
+            setRecovery();
+        }
+        reloadPlayQueueManager();
+        return true;
+    }
+
+    private static boolean isHttp403Error(@NonNull final PlaybackException error) {
+        Throwable cause = error.getCause();
+        while (cause != null) {
+            if (cause instanceof HttpDataSource.InvalidResponseCodeException
+                    && ((HttpDataSource.InvalidResponseCodeException) cause).responseCode == 403) {
+                return true;
+            }
+            cause = cause.getCause();
+        }
+        return false;
     }
 
     private void createErrorNotification(@NonNull final PlaybackException error) {

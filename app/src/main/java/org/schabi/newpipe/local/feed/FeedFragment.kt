@@ -118,10 +118,9 @@ class FeedFragment : BaseStateFragment<FeedState>() {
 
     /**
      * How many items ahead/behind the currently visible area to pre-extract stream info for.
-     * Increased from 12 to 30 so that even during fast scrolling, the stream info
-     * is already cached by the time the user taps a video, preventing buffering.
+     * Kept modest to avoid triggering YouTube InnerTube rate-limiting / HTTP 403 errors.
      */
-    private val PRELOAD_AHEAD = 30
+    private val PRELOAD_AHEAD = 4
 
     /**
      * Set of feed positions whose stream info has been preloaded, so we don't re-preload.
@@ -807,8 +806,8 @@ class FeedFragment : BaseStateFragment<FeedState>() {
 
         disposables.add(
             Flowable.fromIterable(streamItems)
-                // Extract stream info in parallel (max 5 concurrent) so that
-                // preloading 30+ items doesn't take minutes sequentially.
+                // Extract stream info with low concurrency so scrolling doesn't flood
+                // YouTube InnerTube or trigger HTTP 403 rate limiting.
                 .flatMap({ item ->
                     val stream = item.streamWithState.stream
                     // forceLoad=false so cached info is used if available,
@@ -816,7 +815,7 @@ class FeedFragment : BaseStateFragment<FeedState>() {
                     ExtractorHelper.getStreamInfo(stream.serviceId, stream.url, false)
                         .toFlowable()
                         .onErrorResumeNext { _: Throwable -> Flowable.empty<StreamInfo>() } // ignore errors - best-effort
-                }, 5)
+                }, 2)
                 .subscribeOn(Schedulers.io())
                 .subscribe(
                     { /* preloading complete */ },

@@ -2,14 +2,23 @@ package org.schabi.newpipe.settings;
 
 import android.app.AlertDialog;
 import android.content.Context;
+import android.content.Intent;
+import android.net.Uri;
 import android.os.Bundle;
+import android.text.TextUtils;
 import android.widget.Toast;
 
 import androidx.preference.Preference;
 import androidx.preference.PreferenceManager;
+import androidx.work.WorkInfo;
+import androidx.work.WorkManager;
 
+import org.schabi.newpipe.BuildConfig;
 import org.schabi.newpipe.NewVersionWorker;
 import org.schabi.newpipe.R;
+import org.schabi.newpipe.util.ReleaseVersionUtil;
+
+import java.util.UUID;
 
 public class UpdateSettingsFragment extends BasePreferenceFragment {
     private final Preference.OnPreferenceChangeListener updatePreferenceChange = (p, nVal) -> {
@@ -25,8 +34,13 @@ public class UpdateSettingsFragment extends BasePreferenceFragment {
     };
 
     private final Preference.OnPreferenceClickListener manualUpdateClick = preference -> {
-        Toast.makeText(getContext(), R.string.checking_updates_toast, Toast.LENGTH_SHORT).show();
-        NewVersionWorker.enqueueNewVersionCheckingWork(requireContext(), true);
+        final Context context = getContext();
+        if (context == null) {
+            return true;
+        }
+        Toast.makeText(context, R.string.checking_updates_toast, Toast.LENGTH_SHORT).show();
+        final UUID workId = NewVersionWorker.enqueueNewVersionCheckingWorkWithId(context, true);
+        observeManualUpdateCheck(workId);
         return true;
     };
 
@@ -36,8 +50,59 @@ public class UpdateSettingsFragment extends BasePreferenceFragment {
 
         requirePreference(R.string.update_app_key)
                 .setOnPreferenceChangeListener(updatePreferenceChange);
-        requirePreference(R.string.manual_update_key)
-                .setOnPreferenceClickListener(manualUpdateClick);
+        final Preference manualUpdatePref = requirePreference(R.string.manual_update_key);
+        manualUpdatePref.setSummary("v" + BuildConfig.VERSION_NAME + " — "
+                + getString(R.string.manual_update_description));
+        manualUpdatePref.setOnPreferenceClickListener(manualUpdateClick);
+    }
+
+    private void observeManualUpdateCheck(final UUID workId) {
+        final Context context = getContext();
+        if (context == null) {
+            return;
+        }
+        WorkManager.getInstance(context).getWorkInfoByIdLiveData(workId)
+                .observe(getViewLifecycleOwner(), workInfo -> {
+                    if (workInfo == null || !workInfo.getState().isFinished()) {
+                        return;
+                    }
+                    if (workInfo.getState() == WorkInfo.State.SUCCEEDED) {
+                        maybeShowUpdateAvailableDialog();
+                    } else if (workInfo.getState() == WorkInfo.State.FAILED) {
+                        final Context ctx = getContext();
+                        if (ctx != null) {
+                            Toast.makeText(ctx, R.string.network_error, Toast.LENGTH_SHORT).show();
+                        }
+                    }
+                });
+    }
+
+    private void maybeShowUpdateAvailableDialog() {
+        final Context context = getContext();
+        if (context == null || !isAdded()) {
+            return;
+        }
+        final String latestVersion = defaultPreferences.getString("latest_available_version", null);
+        final String apkUrl = defaultPreferences.getString("latest_available_apk_url", null);
+        if (TextUtils.isEmpty(latestVersion) || !ReleaseVersionUtil.INSTANCE.isNewerVersion(
+                latestVersion, BuildConfig.VERSION_NAME)) {
+            return;
+        }
+        new AlertDialog.Builder(context)
+                .setTitle("AdFreeYT Update Available")
+                .setMessage("Version " + latestVersion
+                        + " is available with latest bug fixes & improvements.\n\n"
+                        + "Update now with zero data loss.")
+                .setPositiveButton("Update Now", (d, w) -> {
+                    final String url = !TextUtils.isEmpty(apkUrl)
+                            ? apkUrl
+                            : NewVersionWorker.GITHUB_RELEASES_LATEST_PAGE;
+                    final Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(intent);
+                })
+                .setNegativeButton("Later", (d, w) -> d.dismiss())
+                .show();
     }
 
     public static void askForConsentToUpdateChecks(final Context context) {
