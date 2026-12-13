@@ -58,7 +58,7 @@ import java.util.concurrent.TimeUnit;
  * </ul>
  */
 public final class InfoCache {
-    private final String TAG = getClass().getSimpleName();
+    private static final String TAG = InfoCache.class.getSimpleName();
     private static final boolean DEBUG = MainActivity.DEBUG;
 
     private static final InfoCache INSTANCE = new InfoCache();
