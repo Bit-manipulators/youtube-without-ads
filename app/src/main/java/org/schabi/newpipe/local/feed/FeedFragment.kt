@@ -742,7 +742,7 @@ class FeedFragment : BaseStateFragment<FeedState>() {
 
     override fun reloadContent() {
         hideNewItemsLoaded(false)
-        lastLoadMoreNotLoadedCount = -1
+        lastLoadMoreNotLoadedCount = -1L
 
         getActivity()?.startService(
             Intent(requireContext(), FeedLoadService::class.java).apply {
@@ -752,7 +752,7 @@ class FeedFragment : BaseStateFragment<FeedState>() {
         listState = null
     }
 
-    private var lastLoadMoreNotLoadedCount = -1
+    private var lastLoadMoreNotLoadedCount = -1L
 
     /**
      * Triggers loading more feed content when the user scrolls near the bottom
