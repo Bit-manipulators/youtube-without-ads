@@ -101,20 +101,11 @@
 
 ---
 
-## 🚀 What's New in v4.16.3
+## 🚀 What's New in v4.16.7
 
-- **Reduced Video Start Delay**: Stream info is now pre-extracted in the background when the feed loads, so videos start playing almost instantly after clicking. Extracted stream info is cached to disk and persists across app restarts.
-- **Persistent Stream Cache**: Increased in-memory cache from 60 to 300 items and added disk persistence so cached video data survives app restarts.
-
-- **Fixed Back Button on History Tab**: Pressing back while on the History tab now returns to the Home tab instead of closing the app
-- **Glassmorphism on Settings & Popup**: Settings screens and long-press video popup now feature frosted-glass backgrounds matching the dock design
-- **Bumped version to v4.16.3**
-
-- **Mention Versioned APK in README & CI Automation**: README download links and Termux curl commands explicitly mention the versioned APK (`AdFreeYT_v4.16.3.apk`), automated on each release via GitHub Actions CI.
-- **Fixed Detail Dock Blank Panel Glitch**: Detail dock now correctly remains hidden while scrolling related videos, description, or comments; eliminates the empty dark pill panel glitch by keeping tab visibility and icons synchronized.
-- **Fixed Bottom Dock on Video Page**: Main bottom dock now hides completely and reliably when clicking and playing any video; stays hidden while video details and comments are open.
-- **Swipe Gestures to Fullscreen Landscape & Mini Floating Window**: Swiping up on the video player enters fullscreen in landscape mode; swiping down minimizes to the in-app floating window.
-- **3-Zone Fullscreen Controls**: Fullscreen landscape screen divided into 3 zones — Left 1/3 for brightness, Middle 1/3 for swipe-down minimize/exit fullscreen, Right 1/3 for volume.
+- **Hardened YouTube HTTP 403 Recovery (#23)**: Added bounded multi-attempt retries (up to 3 attempts with 500ms / 1.5s / 3s backoff), selective in-memory stream cache clearing on repeated failures, and forced fresh extraction on reload.
+- **HTTP GET Fallback & UA Alignment**: `YoutubeHttpDataSource` now retries once with `GET` on HTTP `403` from `POST` requests, aligns the `VISIONOS` `User-Agent` with preferred localization, and fixes the 302 redirect status code check.
+- **Reduced YouTube Rate-Limiting**: Removed background `StreamInfo` preloading during feed load/scroll (preserving infinite scroll) to avoid triggering InnerTube HTTP `403` errors.
 
 ---
 
@@ -122,8 +113,8 @@
 
 ### Option 1: Direct Download (Standard Android)
 
-1. Tap the [**Big Download Button**](https://github.com/Bit-manipulators/youtube-without-ads/releases/latest/download/AdFreeYT_v4.16.3.apk) above or visit [Releases](https://github.com/Bit-manipulators/youtube-without-ads/releases/latest).
-2. Download `AdFreeYT_v4.16.3.apk`.
+1. Tap the [**Big Download Button**](https://github.com/Bit-manipulators/youtube-without-ads/releases/latest/download/AdFreeYT_v4.16.7.apk) above or visit [Releases](https://github.com/Bit-manipulators/youtube-without-ads/releases/latest).
+2. Download `AdFreeYT_v4.16.7.apk`.
 3. Open the downloaded file and select **Install** (allow "Install from Unknown Sources" if prompted).
 
 ### Option 2: Termux
@@ -132,10 +123,10 @@ If you are running Termux with storage permission:
 
 ```bash
 # Download latest release directly
-curl -L -o AdFreeYT_v4.16.3.apk https://github.com/Bit-manipulators/youtube-without-ads/releases/latest/download/AdFreeYT_v4.16.3.apk
+curl -L -o AdFreeYT_v4.16.7.apk https://github.com/Bit-manipulators/youtube-without-ads/releases/latest/download/AdFreeYT_v4.16.7.apk
 
 # Install via Android Package Installer
-termux-open AdFreeYT_v4.16.3.apk
+termux-open AdFreeYT_v4.16.7.apk
 ```
 
 ---
