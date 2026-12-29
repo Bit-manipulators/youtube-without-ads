@@ -743,6 +743,8 @@ class FeedFragment : BaseStateFragment<FeedState>() {
     override fun reloadContent() {
         hideNewItemsLoaded(false)
         lastLoadMoreNotLoadedCount = -1L
+        lastLoadMoreTimestampMs = 0L
+        noProgressLoadMoreAttempts = 0
 
         getActivity()?.startService(
             Intent(requireContext(), FeedLoadService::class.java).apply {
@@ -753,6 +755,8 @@ class FeedFragment : BaseStateFragment<FeedState>() {
     }
 
     private var lastLoadMoreNotLoadedCount = -1L
+    private var lastLoadMoreTimestampMs = 0L
+    private var noProgressLoadMoreAttempts = 0
 
     /**
      * Triggers loading more feed content when the user scrolls near the bottom
@@ -776,14 +780,26 @@ class FeedFragment : BaseStateFragment<FeedState>() {
     }
 
     /**
-     * Returns true if there is more feed content to load from the network and we haven't
-     * already attempted a bottom-scroll load for the current {@code notLoadedCount}.
+     * Returns true if there is more feed content to load from the network. Allows immediate
+     * loading whenever {@code notLoadedCount} decreases, and retries after a cooldown up to
+     * {@code MAX_NO_PROGRESS_LOAD_MORE} times before waiting for a manual refresh.
      */
     private fun hasMoreContentToLoad(): Boolean {
-        val state = viewModel.stateLiveData.value
-        return state is FeedState.LoadedState &&
-            state.notLoadedCount > 0 &&
-            state.notLoadedCount != lastLoadMoreNotLoadedCount
+        val state = viewModel.stateLiveData.value as? FeedState.LoadedState ?: return false
+        if (state.notLoadedCount <= 0L) {
+            noProgressLoadMoreAttempts = 0
+            return false
+        }
+        if (lastLoadMoreNotLoadedCount >= 0L &&
+            state.notLoadedCount < lastLoadMoreNotLoadedCount
+        ) {
+            noProgressLoadMoreAttempts = 0
+            return true
+        }
+        if (noProgressLoadMoreAttempts >= MAX_NO_PROGRESS_LOAD_MORE) {
+            return false
+        }
+        return System.currentTimeMillis() - lastLoadMoreTimestampMs >= LOAD_MORE_COOLDOWN_MS
     }
 
     /**
@@ -793,7 +809,15 @@ class FeedFragment : BaseStateFragment<FeedState>() {
     private fun triggerLoadMoreContent() {
         if (isRefreshing) return
         val state = viewModel.stateLiveData.value as? FeedState.LoadedState ?: return
+        if (lastLoadMoreNotLoadedCount >= 0L &&
+            state.notLoadedCount >= lastLoadMoreNotLoadedCount
+        ) {
+            noProgressLoadMoreAttempts++
+        } else {
+            noProgressLoadMoreAttempts = 0
+        }
         lastLoadMoreNotLoadedCount = state.notLoadedCount
+        lastLoadMoreTimestampMs = System.currentTimeMillis()
         val savedListState = feedBinding.itemsList.layoutManager?.onSaveInstanceState()
         hideNewItemsLoaded(false)
         activity?.startService(
@@ -805,6 +829,8 @@ class FeedFragment : BaseStateFragment<FeedState>() {
     }
 
     companion object {
+        private const val LOAD_MORE_COOLDOWN_MS = 10_000L
+        private const val MAX_NO_PROGRESS_LOAD_MORE = 3
         const val KEY_GROUP_ID = "ARG_GROUP_ID"
         const val KEY_GROUP_NAME = "ARG_GROUP_NAME"
 

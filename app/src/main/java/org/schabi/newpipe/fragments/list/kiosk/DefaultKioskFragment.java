@@ -31,7 +31,7 @@ import io.reactivex.rxjava3.core.Single;
 public class DefaultKioskFragment extends KioskFragment {
 
     private int pageCounter = 1;
-    private final Set<String> seenUrls = new HashSet<>();
+    private final Set<String> seenUrls = Collections.synchronizedSet(new HashSet<>());
 
     @Override
     public Single<KioskInfo> loadResult(final boolean forceReload) {

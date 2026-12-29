@@ -10,6 +10,7 @@ import androidx.core.content.getSystemService
 import androidx.preference.PreferenceManager
 import coil3.ImageLoader
 import coil3.SingletonImageLoader
+import coil3.intercept.Interceptor
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import coil3.request.allowRgb565
 import coil3.request.crossfade
@@ -24,6 +25,8 @@ import io.reactivex.rxjava3.plugins.RxJavaPlugins
 import java.io.IOException
 import java.io.InterruptedIOException
 import java.net.SocketException
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.acra.ACRA.init
 import org.acra.ACRA.isACRASenderServiceProcess
 import org.acra.config.CoreConfigurationBuilder
@@ -126,6 +129,8 @@ open class App :
         YoutubeStreamExtractor.setPoTokenProvider(PoTokenProviderImpl)
     }
 
+    private val imageOrderMutex = Mutex()
+
     override fun newImageLoader(context: Context): ImageLoader = ImageLoader
         .Builder(this)
         .logger(if (BuildConfig.DEBUG) DebugLogger() else null)
@@ -137,6 +142,15 @@ open class App :
                 .build()
         }
         .components {
+            // Serialize image loading in FIFO enqueue order so thumbnails/avatars render
+            // top-to-bottom instead of popping in randomly.
+            add(
+                Interceptor { chain ->
+                    imageOrderMutex.withLock {
+                        chain.proceed()
+                    }
+                }
+            )
             add(OkHttpNetworkFetcherFactory(callFactory = DownloaderImpl.getInstance().client))
         }.build()
 

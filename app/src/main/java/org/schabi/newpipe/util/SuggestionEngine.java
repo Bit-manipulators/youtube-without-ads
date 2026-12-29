@@ -15,16 +15,21 @@ import org.schabi.newpipe.NewPipeDatabase;
 import org.schabi.newpipe.database.AppDatabase;
 import org.schabi.newpipe.database.history.model.StreamHistoryEntry;
 import org.schabi.newpipe.extractor.InfoItem;
+import org.schabi.newpipe.extractor.ListExtractor;
+import org.schabi.newpipe.extractor.Page;
 import org.schabi.newpipe.extractor.kiosk.KioskInfo;
 import org.schabi.newpipe.extractor.search.SearchInfo;
 import org.schabi.newpipe.extractor.stream.StreamInfoItem;
 import org.schabi.newpipe.extractor.stream.StreamType;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ThreadLocalRandom;
 
@@ -39,6 +44,10 @@ public final class SuggestionEngine {
 
     private static final List<StreamInfoItem> RECOMMENDATION_BUFFER =
             Collections.synchronizedList(new ArrayList<>());
+    private static final Object TOPIC_LOCK = new Object();
+    private static final Set<String> USED_TOPICS = new HashSet<>();
+    private static final Map<String, Page> TOPIC_NEXT_PAGES = new HashMap<>();
+    private static final int MAX_RECOMMENDATION_ATTEMPTS = 3;
 
     /**
      * Curated list of discovery topics for random recommendations on the home page.
@@ -194,21 +203,142 @@ public final class SuggestionEngine {
 
     /**
      * Retrieves the next suggestion topic, balancing user history interests (75%)
-     * with curated discovery topics (25%).
+     * with curated discovery topics (25%) while rotating through unused topics.
      *
      * @return query string
      */
     public static String getNextSuggestionTopic() {
-        final List<String> userInterests = getUserInterestQueries();
-        if (!userInterests.isEmpty()) {
-            final boolean pickHistory = ThreadLocalRandom.current().nextInt(100) < 75;
-            if (pickHistory) {
-                final int idx = ThreadLocalRandom.current().nextInt(userInterests.size());
-                return userInterests.get(idx);
+        return getNextSuggestionTopic(Collections.emptySet());
+    }
+
+    /**
+     * Picks a topic not present in {@code attemptedTopics}, rotating through all
+     * user-interest and discovery topics before repeating.
+     *
+     * @param attemptedTopics topics already attempted in the current fetch cycle
+     * @return next topic query string
+     */
+    private static String getNextSuggestionTopic(final Set<String> attemptedTopics) {
+        final List<String> historyPool = getUserInterestQueries();
+        final List<String> discoveryPool = Arrays.asList(DISCOVERY_TOPICS);
+
+        synchronized (TOPIC_LOCK) {
+            List<String> unusedHistory = filterUnusedTopics(historyPool, attemptedTopics, true);
+            List<String> unusedDiscovery = filterUnusedTopics(discoveryPool, attemptedTopics, true);
+
+            if (unusedHistory.isEmpty() && unusedDiscovery.isEmpty()) {
+                USED_TOPICS.clear();
+                unusedHistory = filterUnusedTopics(historyPool, attemptedTopics, false);
+                unusedDiscovery = filterUnusedTopics(discoveryPool, attemptedTopics, false);
+            }
+
+            final List<String> chosenPool;
+            if (!unusedHistory.isEmpty() && !unusedDiscovery.isEmpty()) {
+                final boolean pickHistory = ThreadLocalRandom.current().nextInt(100) < 75;
+                chosenPool = pickHistory ? unusedHistory : unusedDiscovery;
+            } else if (!unusedHistory.isEmpty()) {
+                chosenPool = unusedHistory;
+            } else if (!unusedDiscovery.isEmpty()) {
+                chosenPool = unusedDiscovery;
+            } else {
+                final int idx = ThreadLocalRandom.current().nextInt(DISCOVERY_TOPICS.length);
+                return DISCOVERY_TOPICS[idx];
+            }
+
+            final String topic = chosenPool.get(
+                    ThreadLocalRandom.current().nextInt(chosenPool.size()));
+            USED_TOPICS.add(topic);
+            return topic;
+        }
+    }
+
+    private static List<String> filterUnusedTopics(final List<String> source,
+                                                   final Set<String> attemptedTopics,
+                                                   final boolean excludeUsed) {
+        final List<String> filtered = new ArrayList<>();
+        for (final String topic : source) {
+            if (TextUtils.isEmpty(topic)) {
+                continue;
+            }
+            if (attemptedTopics.contains(topic)) {
+                continue;
+            }
+            if (excludeUsed && USED_TOPICS.contains(topic)) {
+                continue;
+            }
+            if (!filtered.contains(topic)) {
+                filtered.add(topic);
             }
         }
-        final int idx = ThreadLocalRandom.current().nextInt(DISCOVERY_TOPICS.length);
-        return DISCOVERY_TOPICS[idx];
+        return filtered;
+    }
+
+    private static List<StreamInfoItem> extractPlayableVideos(final List<InfoItem> items) {
+        final List<StreamInfoItem> candidates = new ArrayList<>();
+        if (items != null) {
+            for (final InfoItem item : items) {
+                if (item instanceof StreamInfoItem) {
+                    final StreamInfoItem streamItem = (StreamInfoItem) item;
+                    if (!isLiveStreamItem(streamItem)) {
+                        candidates.add(streamItem);
+                    }
+                }
+            }
+        }
+        Collections.shuffle(candidates);
+        return candidates;
+    }
+
+    private static void updateTopicNextPage(final String topic, final Page nextPage) {
+        synchronized (TOPIC_LOCK) {
+            if (Page.isValid(nextPage)) {
+                if (TOPIC_NEXT_PAGES.size() >= 100 && !TOPIC_NEXT_PAGES.containsKey(topic)) {
+                    TOPIC_NEXT_PAGES.clear();
+                }
+                TOPIC_NEXT_PAGES.put(topic, nextPage);
+            } else {
+                TOPIC_NEXT_PAGES.remove(topic);
+            }
+        }
+    }
+
+    private static Single<List<StreamInfoItem>> fetchFirstPageForTopic(final int serviceId,
+                                                                       final String topic) {
+        return ExtractorHelper.searchFor(serviceId, topic,
+                        Collections.singletonList("videos"), "")
+                .map(searchInfo -> {
+                    updateTopicNextPage(topic, searchInfo != null ? searchInfo.getNextPage() : null);
+                    return extractPlayableVideos(
+                            searchInfo != null ? searchInfo.getRelatedItems() : null);
+                })
+                .onErrorReturnItem(Collections.emptyList());
+    }
+
+    private static Single<List<StreamInfoItem>> fetchPageForTopic(final int serviceId,
+                                                                  final String topic) {
+        final Page savedNextPage;
+        synchronized (TOPIC_LOCK) {
+            savedNextPage = TOPIC_NEXT_PAGES.get(topic);
+        }
+
+        if (Page.isValid(savedNextPage)) {
+            return ExtractorHelper.getMoreSearchItems(
+                            serviceId,
+                            topic,
+                            Collections.singletonList("videos"),
+                            "",
+                            savedNextPage)
+                    .map((final ListExtractor.InfoItemsPage<InfoItem> page) -> {
+                        updateTopicNextPage(topic, page != null ? page.getNextPage() : null);
+                        return extractPlayableVideos(page != null ? page.getItems() : null);
+                    })
+                    .onErrorResumeNext(throwable -> {
+                        updateTopicNextPage(topic, null);
+                        return fetchFirstPageForTopic(serviceId, topic);
+                    })
+                    .onErrorReturnItem(Collections.emptyList());
+        }
+        return fetchFirstPageForTopic(serviceId, topic);
     }
 
     /**
@@ -221,29 +351,16 @@ public final class SuggestionEngine {
     public static Single<List<StreamInfoItem>> fetchVideosForQuery(final int serviceId,
                                                                    final String query) {
         return ExtractorHelper.searchFor(serviceId, query,
-                Collections.singletonList("videos"), "")
+                        Collections.singletonList("videos"), "")
                 .map(SearchInfo::getRelatedItems)
-                .map(items -> {
-                    final List<StreamInfoItem> candidates = new ArrayList<>();
-                    if (items != null) {
-                        for (final InfoItem item : items) {
-                            if (item instanceof StreamInfoItem) {
-                                final StreamInfoItem streamItem = (StreamInfoItem) item;
-                                if (!isLiveStreamItem(streamItem)) {
-                                    candidates.add(streamItem);
-                                }
-                            }
-                        }
-                    }
-                    Collections.shuffle(candidates);
-                    return candidates;
-                })
+                .map(SuggestionEngine::extractPlayableVideos)
                 .onErrorReturnItem(Collections.emptyList());
     }
 
     /**
      * Fetches personalized recommendation videos, balancing user history and discovery topics,
-     * using an in-memory buffer pool and resilient fallbacks so scrolling never stalls.
+     * using an in-memory buffer pool, per-topic pagination, and sequential retries so scrolling
+     * never stalls.
      *
      * @param serviceId streaming service identifier
      * @param seenUrls set of already seen video URLs (or null)
@@ -253,6 +370,10 @@ public final class SuggestionEngine {
     public static Single<List<StreamInfoItem>> fetchRecommendations(final int serviceId,
                                                                     final Set<String> seenUrls,
                                                                     final int limit) {
+        if (limit <= 0) {
+            return Single.just(Collections.emptyList());
+        }
+
         return Single.fromCallable(() -> {
             final List<StreamInfoItem> buffered = new ArrayList<>();
             synchronized (RECOMMENDATION_BUFFER) {
@@ -269,45 +390,77 @@ public final class SuggestionEngine {
             }
             return buffered;
         }).flatMap(buffered -> {
-            if (buffered.size() >= limit) {
+            final int targetMin = Math.min(limit, 8);
+            if (buffered.size() >= targetMin) {
                 return Single.just(buffered);
             }
-
-            final String topic1 = getNextSuggestionTopic();
-            return fetchVideosForQuery(serviceId, topic1)
-                    .onErrorReturnItem(Collections.emptyList())
-                    .map(list1 -> {
-                        final List<StreamInfoItem> result = new ArrayList<>(buffered);
-                        final List<StreamInfoItem> extra = new ArrayList<>();
-
-                        if (list1 != null) {
-                            for (final StreamInfoItem item : list1) {
-                                if (item != null && item.getUrl() != null) {
-                                    if (seenUrls == null || seenUrls.add(item.getUrl())) {
-                                        if (result.size() < limit) {
-                                            result.add(item);
-                                        } else {
-                                            extra.add(item);
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        if (!extra.isEmpty()) {
-                            synchronized (RECOMMENDATION_BUFFER) {
-                                if (RECOMMENDATION_BUFFER.size() < 100) {
-                                    RECOMMENDATION_BUFFER.addAll(extra);
-                                }
-                            }
-                        }
-
-                        return result;
-                    });
+            return fetchMoreRecommendationsRecursive(
+                    serviceId,
+                    seenUrls,
+                    limit,
+                    targetMin,
+                    MAX_RECOMMENDATION_ATTEMPTS,
+                    new HashSet<>(),
+                    buffered);
         }).onErrorReturn(throwable -> {
             Log.w(TAG, "Error fetching recommendations", throwable);
             return Collections.emptyList();
         });
+    }
+
+    private static Single<List<StreamInfoItem>> fetchMoreRecommendationsRecursive(
+            final int serviceId,
+            final Set<String> seenUrls,
+            final int limit,
+            final int targetMin,
+            final int attemptsRemaining,
+            final Set<String> attemptedTopics,
+            final List<StreamInfoItem> accumulated) {
+        if (attemptsRemaining <= 0 || accumulated.size() >= targetMin) {
+            return Single.just(accumulated);
+        }
+
+        return Single.fromCallable(() -> {
+            final String topic = getNextSuggestionTopic(attemptedTopics);
+            attemptedTopics.add(topic);
+            return topic;
+        }).flatMap(topic -> fetchPageForTopic(serviceId, topic)
+                .onErrorReturnItem(Collections.emptyList())
+                .flatMap(candidates -> {
+                    final List<StreamInfoItem> extra = new ArrayList<>();
+                    if (candidates != null) {
+                        for (final StreamInfoItem item : candidates) {
+                            if (item != null && item.getUrl() != null) {
+                                if (seenUrls == null || seenUrls.add(item.getUrl())) {
+                                    if (accumulated.size() < limit) {
+                                        accumulated.add(item);
+                                    } else {
+                                        extra.add(item);
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (!extra.isEmpty()) {
+                        synchronized (RECOMMENDATION_BUFFER) {
+                            final int remainingCapacity = 100 - RECOMMENDATION_BUFFER.size();
+                            if (remainingCapacity > 0) {
+                                final int toAdd = Math.min(remainingCapacity, extra.size());
+                                RECOMMENDATION_BUFFER.addAll(extra.subList(0, toAdd));
+                            }
+                        }
+                    }
+
+                    return fetchMoreRecommendationsRecursive(
+                            serviceId,
+                            seenUrls,
+                            limit,
+                            targetMin,
+                            attemptsRemaining - 1,
+                            attemptedTopics,
+                            accumulated);
+                }));
     }
 
     /**
