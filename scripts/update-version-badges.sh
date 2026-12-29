@@ -29,8 +29,10 @@ if [[ -z "$VERSION" ]]; then
   exit 1
 fi
 
-BADGE_VERSION="v${VERSION}"
-echo "Updating download badges to version: $BADGE_VERSION"
+# Match the release tag format used in .github/workflows/build-apk.yml
+SHORT_VERSION=$(echo "$VERSION" | sed -E 's/\.0$//')
+BADGE_VERSION="v${SHORT_VERSION}"
+echo "Updating download badges and README links to version: $BADGE_VERSION"
 
 # --- Big red download button badge ---
 BUTTON_SVG="$REPO_ROOT/assets/badges/download-apk-button.svg"
@@ -48,6 +50,18 @@ if [[ -f "$APK_SVG" ]]; then
   echo "  updated: $APK_SVG"
 else
   echo "  WARNING: not found: $APK_SVG" >&2
+fi
+
+# --- README.md download links and button alt text ---
+README_FILE="$REPO_ROOT/README.md"
+if [[ -f "$README_FILE" ]]; then
+  sed -i -E \
+    -e "s/AdFreeYT_v[0-9]+(\.[0-9]+)*\.apk/AdFreeYT_${BADGE_VERSION}.apk/g" \
+    -e "s/alt=\"Download AdFreeYT v[0-9]+(\.[0-9]+)* APK\"/alt=\"Download AdFreeYT ${BADGE_VERSION} APK\"/g" \
+    "$README_FILE"
+  echo "  updated: $README_FILE"
+else
+  echo "  WARNING: not found: $README_FILE" >&2
 fi
 
 echo "Done."

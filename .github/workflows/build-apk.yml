@@ -19,16 +19,17 @@ jobs:
     - name: Checkout repository
       uses: actions/checkout@v4
 
-    - name: Update download badges with project version
+    - name: Update download badges and README links with project version
       run: ./scripts/update-version-badges.sh
 
-    - name: Commit badge changes if version was bumped
+    - name: Commit badge and README changes if version was bumped
+      if: github.ref == 'refs/heads/main'
       run: |
         git config user.name "github-actions[bot]"
         git config user.email "github-actions[bot]@users.noreply.github.com"
-        git add assets/badges/download-apk-button.svg assets/badges/download-android-apk.svg
+        git add assets/badges/download-apk-button.svg assets/badges/download-android-apk.svg README.md
         if ! git diff --cached --quiet; then
-          git commit -m "chore: sync download badges to project version [skip ci]"
+          git commit -m "chore: sync download badges and README links to project version [skip ci]"
           git push
         fi
 
