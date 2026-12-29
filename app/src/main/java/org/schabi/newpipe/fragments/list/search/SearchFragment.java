@@ -6,20 +6,17 @@ import static org.schabi.newpipe.ktx.ViewUtils.animate;
 import static org.schabi.newpipe.util.ExtractorHelper.showMetaInfoInTextView;
 import static java.util.Arrays.asList;
 
-import android.animation.Animator;
 import android.app.Activity;
+import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
-import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
-import android.speech.RecognitionListener;
 import android.speech.RecognizerIntent;
-import android.speech.SpeechRecognizer;
 import android.text.Editable;
 import android.text.Html;
 import android.text.Layout;
@@ -44,6 +41,9 @@ import android.widget.EditText;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import androidx.activity.result.ActivityResult;
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.fragment.app.FragmentManager;
@@ -51,8 +51,6 @@ import androidx.appcompat.app.ActionBar;
 import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.widget.TooltipCompat;
 import androidx.collection.SparseArrayCompat;
-import androidx.core.app.ActivityCompat;
-import androidx.core.content.ContextCompat;
 import androidx.core.graphics.Insets;
 import androidx.core.text.HtmlCompat;
 import androidx.core.view.SoftwareKeyboardControllerCompat;
@@ -194,12 +192,9 @@ public class SearchFragment extends BaseListFragment<SearchInfo, ListExtractor.I
     private View searchVoice;
 
     /* Voice search */
-    private SpeechRecognizer speechRecognizer;
-    private boolean isVoiceListening = false;
     private final Handler voiceHandler = new Handler(Looper.getMainLooper());
-    @Nullable
-    private Animator voicePulseAnimator;
-    private static final int PERMISSION_REQUEST_RECORD_AUDIO = 1002;
+    private final ActivityResultLauncher<Intent> voiceSearchLauncher = registerForActivityResult(
+            new ActivityResultContracts.StartActivityForResult(), this::onVoiceSearchResult);
 
     private boolean suggestionsPanelVisible = false;
 
@@ -688,13 +683,7 @@ public class SearchFragment extends BaseListFragment<SearchInfo, ListExtractor.I
         TooltipCompat.setTooltipText(searchClear, getString(R.string.clear));
         updateClearSearchButton();
 
-        searchVoice.setOnClickListener(v -> {
-            if (isVoiceListening) {
-                stopVoiceSearch();
-            } else {
-                startVoiceSearch();
-            }
-        });
+        searchVoice.setOnClickListener(v -> startVoiceSearch());
         TooltipCompat.setTooltipText(searchVoice, getString(R.string.voice_search));
 
         searchEditText.setOnClickListener(v -> {
@@ -826,60 +815,60 @@ public class SearchFragment extends BaseListFragment<SearchInfo, ListExtractor.I
     //////////////////////////////////////////////////////////////////////////*/
 
     /**
-     * Start voice search: request microphone permission if needed, then begin listening.
-     * Shows a cool pulsing UI on the mic button while speaking.
+     * Start voice search using Android's system {@link RecognizerIntent} dialog so the app
+     * does not need to declare {@code RECORD_AUDIO}.
      */
     private void startVoiceSearch() {
-        if (isVoiceListening) {
-            return;
-        }
-
-        if (ContextCompat.checkSelfPermission(requireContext(),
-                android.Manifest.permission.RECORD_AUDIO)
-                != PackageManager.PERMISSION_GRANTED) {
-            ActivityCompat.requestPermissions(requireActivity(),
-                    new String[]{android.Manifest.permission.RECORD_AUDIO},
-                    PERMISSION_REQUEST_RECORD_AUDIO);
-            return;
-        }
-
-        if (!SpeechRecognizer.isRecognitionAvailable(requireContext())) {
-            showVoiceSearchMessage(getString(R.string.voice_search_unavailable));
-            return;
-        }
-
-        isVoiceListening = true;
-        searchVoice.setSelected(true);
-        startPulseAnimation();
-
-        setupSpeechRecognizer();
-        speechRecognizer.startListening(new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+        final Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
                 .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,
                         RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                .putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE,
-                        requireContext().getPackageName())
-                .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5));
+                .putExtra(RecognizerIntent.EXTRA_PROMPT, getString(R.string.voice_search))
+                .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5);
+        try {
+            if (searchVoice != null) {
+                searchVoice.setSelected(true);
+            }
+            voiceSearchLauncher.launch(intent);
+        } catch (final ActivityNotFoundException e) {
+            stopVoiceSearch();
+            showVoiceSearchMessage(getString(R.string.voice_search_unavailable));
+        }
     }
 
     /**
-     * Stop voice search and hide the pulsing UI.
+     * Clear any pending voice search callbacks and reset the mic button visual state.
      */
     private void stopVoiceSearch() {
-        isVoiceListening = false;
         voiceHandler.removeCallbacksAndMessages(null);
         if (searchVoice != null) {
             searchVoice.setSelected(false);
         }
-        stopPulseAnimation();
-        if (speechRecognizer != null) {
-            try {
-                speechRecognizer.stopListening();
-                speechRecognizer.cancel();
-                speechRecognizer.destroy();
-            } catch (final Exception e) {
-                Log.w(TAG, "Error stopping SpeechRecognizer", e);
+    }
+
+    private void onVoiceSearchResult(@NonNull final ActivityResult result) {
+        stopVoiceSearch();
+        if (!isAdded() || getContext() == null) {
+            return;
+        }
+        if (result.getResultCode() != Activity.RESULT_OK || result.getData() == null) {
+            return;
+        }
+        final ArrayList<String> matches = result.getData()
+                .getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS);
+        if (matches != null && !matches.isEmpty()) {
+            final String spoken = matches.get(0);
+            if (searchEditText != null) {
+                searchEditText.setText(spoken);
+                searchEditText.setSelection(searchEditText.getText().length());
             }
-            speechRecognizer = null;
+            // Auto-run the search after a short delay so the user sees the text first
+            voiceHandler.postDelayed(() -> {
+                if (isAdded()) {
+                    search(spoken, new String[0], "");
+                }
+            }, 300);
+        } else {
+            showVoiceSearchMessage(getString(R.string.voice_search_no_result));
         }
     }
 
@@ -889,156 +878,6 @@ public class SearchFragment extends BaseListFragment<SearchInfo, ListExtractor.I
             Snackbar.make(view, message, Snackbar.LENGTH_SHORT).show();
         } else if (getContext() != null) {
             Toast.makeText(getContext(), message, Toast.LENGTH_SHORT).show();
-        }
-    }
-
-    private void setupSpeechRecognizer() {
-        if (speechRecognizer != null) {
-            speechRecognizer.destroy();
-        }
-        speechRecognizer = SpeechRecognizer.createSpeechRecognizer(requireContext());
-        speechRecognizer.setRecognitionListener(new RecognitionListener() {
-            @Override
-            public void onReadyForSpeech(final Bundle params) {
-                // UI already showing listening state
-            }
-
-            @Override
-            public void onBeginningOfSpeech() {
-                // User started speaking
-            }
-
-            @Override
-            public void onRmsChanged(final float rmsdB) {
-                // Could use RMS to animate a volume meter
-            }
-
-            @Override
-            public void onBufferReceived(final byte[] buffer) {
-                // no-op
-            }
-
-            @Override
-            public void onEndOfSpeech() {
-                // User finished speaking - recognizer will return results shortly
-            }
-
-            @Override
-            public void onError(final int error) {
-                stopVoiceSearch();
-                if (!isAdded() || getContext() == null) {
-                    return;
-                }
-                String message = getString(R.string.voice_search_no_result);
-                switch (error) {
-                    case SpeechRecognizer.ERROR_NO_MATCH:
-                    case SpeechRecognizer.ERROR_SPEECH_TIMEOUT:
-                        message = getString(R.string.voice_search_no_result);
-                        break;
-                    case SpeechRecognizer.ERROR_NETWORK:
-                    case SpeechRecognizer.ERROR_NETWORK_TIMEOUT:
-                        message = "Network error, try again";
-                        break;
-                    case SpeechRecognizer.ERROR_RECOGNIZER_BUSY:
-                        message = "Voice recognizer busy, try again";
-                        break;
-                    case SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS:
-                        message = getString(R.string.voice_search_no_permission);
-                        break;
-                    default:
-                        break;
-                }
-                showVoiceSearchMessage(message);
-            }
-
-            @Override
-            public void onResults(final Bundle results) {
-                stopVoiceSearch();
-                if (!isAdded() || getContext() == null) {
-                    return;
-                }
-                final ArrayList<String> matches = results != null
-                        ? results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                        : null;
-                if (matches != null && !matches.isEmpty()) {
-                    final String spoken = matches.get(0);
-                    if (searchEditText != null) {
-                        searchEditText.setText(spoken);
-                        searchEditText.setSelection(searchEditText.getText().length());
-                    }
-                    // Auto-run the search after a short delay so the user sees the text first
-                    voiceHandler.postDelayed(() -> {
-                        if (isAdded()) {
-                            search(spoken, new String[0], "");
-                        }
-                    }, 400);
-                } else {
-                    showVoiceSearchMessage(getString(R.string.voice_search_no_result));
-                }
-            }
-
-            @Override
-            public void onPartialResults(final Bundle partialResults) {
-                // no-op - could show live partial text
-            }
-
-            @Override
-            public void onEvent(final int eventType, final Bundle params) {
-                // no-op
-            }
-        });
-    }
-
-    /**
-     * Start the cool pulsing animation on the mic button while speaking.
-     */
-    private void startPulseAnimation() {
-        if (searchVoice == null) {
-            return;
-        }
-        try {
-            if (voicePulseAnimator != null) {
-                voicePulseAnimator.cancel();
-            }
-            voicePulseAnimator = android.animation.AnimatorInflater.loadAnimator(
-                    requireContext(), R.animator.voice_mic_pulse);
-            voicePulseAnimator.setTarget(searchVoice);
-            voicePulseAnimator.start();
-        } catch (final Exception e) {
-            // Fallback: simple selected-state visual
-            searchVoice.setAlpha(0.7f);
-        }
-    }
-
-    /**
-     * Stop the pulsing animation and restore the mic button's normal look.
-     */
-    private void stopPulseAnimation() {
-        if (voicePulseAnimator != null) {
-            voicePulseAnimator.cancel();
-            voicePulseAnimator = null;
-        }
-        if (searchVoice == null) {
-            return;
-        }
-        searchVoice.animate().cancel();
-        searchVoice.setAlpha(1.0f);
-        searchVoice.setScaleX(1.0f);
-        searchVoice.setScaleY(1.0f);
-    }
-
-    @Override
-    public void onRequestPermissionsResult(final int requestCode,
-                                           @NonNull final String[] permissions,
-                                           @NonNull final int[] grantResults) {
-        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
-        if (requestCode == PERMISSION_REQUEST_RECORD_AUDIO) {
-            if (grantResults.length > 0
-                    && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
-                startVoiceSearch();
-            } else {
-                showVoiceSearchMessage(getString(R.string.voice_search_no_permission));
-            }
         }
     }
 

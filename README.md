@@ -101,11 +101,11 @@
 
 ---
 
-## 🚀 What's New in v4.16.7
+## 🚀 What's New in v4.16.8
 
-- **Hardened YouTube HTTP 403 Recovery (#23)**: Added bounded multi-attempt retries (up to 3 attempts with 500ms / 1.5s / 3s backoff), selective in-memory stream cache clearing on repeated failures, and forced fresh extraction on reload.
-- **HTTP GET Fallback & UA Alignment**: `YoutubeHttpDataSource` now retries once with `GET` on HTTP `403` from `POST` requests, aligns the `VISIONOS` `User-Agent` with preferred localization, and fixes the 302 redirect status code check.
-- **Reduced YouTube Rate-Limiting**: Removed background `StreamInfo` preloading during feed load/scroll (preserving infinite scroll) to avoid triggering InnerTube HTTP `403` errors.
+- **Voice Search Without `RECORD_AUDIO` Permission**: Migrated voice search to Android's system `RecognizerIntent` dialog via `ActivityResultLauncher` so voice search keeps working with fewer sensitive permissions.
+- **Manifest Permission Cleanup**: Removed `android.permission.RECORD_AUDIO` and the invalid `android.permission.AUDIO_SETTINGS` permission, and added the `RECOGNIZE_SPEECH` `<queries>` intent for Android 11+ compatibility.
+- **CI Auto-Sync**: GitHub Actions now automatically updates `README.md` download links and alt text alongside the SVG badges on each release.
 
 ---
 
