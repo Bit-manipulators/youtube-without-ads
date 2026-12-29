@@ -114,12 +114,12 @@
 ---
 
 <a id="whats-new"></a>
-## 🚀 What's New in v4.16.9
+## 🚀 What's New in v5.0
 
-- **Upgraded Home & Feed Engine:** Combines related videos from watch history, engagement-weighted interests, subscriptions, and discovery topics with continuation pagination, channel diversity caps, watched-video filtering, Unicode-safe keyword extraction, parallel home loading, and `3:1` interleaving with trending.
+- **Brand-New AdFreeYT Identity & Icon:** Completely replaced the old icon across the entire app (adaptive launcher icon, monochrome themed icon, legacy mipmaps, splash screen, notifications, update icon, TV banner, and toolbar/about logo) with the new **Pure Ribbon Play** mark.
+- **Upgraded Home & Feed Engine:** Multi-source recommendations combining related videos from watch history, engagement-weighted interests, subscriptions, and discovery topics with continuation pagination, channel diversity caps, watched-video filtering, Unicode-safe keyword extraction, parallel home loading, and `3:1` interleaving with trending.
 - **Endless Scrolling & Faster Queries:** Bounded `StreamHistoryDAO` SQL queries with a 5-minute interest cache, fixed buffer deduplication/overflow bugs, thread-safe home deduplication, and smarter cooldown retries in the subscription feed.
 - **Top-to-Bottom Image Loading:** Sequential FIFO Coil 3 loading ensures thumbnails and avatars appear cleanly from top to bottom.
-- **Playback, Update & Stability Fixes:** Removed the hardcoded Restricted Mode cookie flag, added bounded retry/backoff for network/timeout errors (#24), preserved multi-item play queues, restored the 5s history threshold, validated HTTP 2xx responses on update checks, deduplicated update dialogs, and tightened `InfoCache` stream key matching.
 
 See all previous releases on the [Releases page](https://github.com/Bit-manipulators/youtube-without-ads/releases).
 
