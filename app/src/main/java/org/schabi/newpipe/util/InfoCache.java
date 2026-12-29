@@ -330,6 +330,23 @@ public final class InfoCache {
         }
     }
 
+    /**
+     * Evicts all in-memory {@link Type#STREAM} entries while keeping non-stream metadata
+     * (channels, playlists, kiosks) intact. Stream URLs are not persisted to disk.
+     */
+    public void clearStreamCache() {
+        if (DEBUG) {
+            Log.d(TAG, "clearStreamCache() called");
+        }
+        synchronized (LRU_CACHE) {
+            for (final Map.Entry<String, CacheData> entry : LRU_CACHE.snapshot().entrySet()) {
+                if (entry.getKey().contains(STREAM_CACHE_KEY_MARKER)) {
+                    LRU_CACHE.remove(entry.getKey());
+                }
+            }
+        }
+    }
+
     public void trimCache() {
         if (DEBUG) {
             Log.d(TAG, "trimCache() called");

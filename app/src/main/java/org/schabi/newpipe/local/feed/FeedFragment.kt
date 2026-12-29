@@ -50,7 +50,6 @@ import com.xwray.groupie.Item
 import com.xwray.groupie.OnItemClickListener
 import com.xwray.groupie.OnItemLongClickListener
 import io.reactivex.rxjava3.android.schedulers.AndroidSchedulers
-import io.reactivex.rxjava3.core.Flowable
 import io.reactivex.rxjava3.core.Single
 import io.reactivex.rxjava3.disposables.CompositeDisposable
 import io.reactivex.rxjava3.schedulers.Schedulers
@@ -67,7 +66,6 @@ import org.schabi.newpipe.error.ErrorUtil
 import org.schabi.newpipe.error.UserAction
 import org.schabi.newpipe.extractor.exceptions.AccountTerminatedException
 import org.schabi.newpipe.extractor.exceptions.ContentNotAvailableException
-import org.schabi.newpipe.extractor.stream.StreamInfo
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
 import org.schabi.newpipe.extractor.utils.Utils.isNullOrEmpty
 import org.schabi.newpipe.fragments.BaseStateFragment
@@ -80,7 +78,6 @@ import org.schabi.newpipe.local.feed.item.StreamItem
 import org.schabi.newpipe.local.feed.service.FeedLoadService
 import org.schabi.newpipe.local.subscription.SubscriptionManager
 import org.schabi.newpipe.util.DeviceUtils
-import org.schabi.newpipe.util.ExtractorHelper
 import org.schabi.newpipe.util.Localization
 import org.schabi.newpipe.util.NavigationHelper
 import org.schabi.newpipe.util.ThemeHelper.getGridSpanCountStreams
@@ -111,28 +108,6 @@ class FeedFragment : BaseStateFragment<FeedState>() {
     private var isRefreshing = false
 
     private var lastNewItemsCount = 0
-
-    // /////////////////////////////////////////////////////////////////////////
-    // Stream info preloading (fix buffering while scrolling)
-    // /////////////////////////////////////////////////////////////////////////
-
-    /**
-     * How many items ahead/behind the currently visible area to pre-extract stream info for.
-     * Kept modest to avoid triggering YouTube InnerTube rate-limiting / HTTP 403 errors.
-     */
-    private val PRELOAD_AHEAD = 4
-
-    /**
-     * Set of feed positions whose stream info has been preloaded, so we don't re-preload.
-     * Using a Set (instead of a single position) allows preloading in both scroll directions.
-     */
-    private val preloadedPositions = mutableSetOf<Int>()
-
-    /**
-     * Debounce flag: while a preload batch is in flight, skip triggering new ones
-     * to avoid flooding the network with extraction requests during fast scrolls.
-     */
-    private var isPreloading = false
 
     init {
         setHasOptionsMenu(true)
@@ -181,9 +156,7 @@ class FeedFragment : BaseStateFragment<FeedState>() {
                     } else if (dy < 0) {
                         (activity as MainActivity).setBarsVisible(true)
                     }
-                    // Pre-load items during scroll so that even fast scrolls
-                    // have stream info cached before the user taps a video.
-                    preloadUpcomingItems(recyclerView)
+                    checkInfiniteScroll(recyclerView)
                 } else if (!recyclerView.canScrollVertically(-1) && activity is MainActivity) {
                     (activity as MainActivity).setBarsVisible(true)
                 }
@@ -199,10 +172,8 @@ class FeedFragment : BaseStateFragment<FeedState>() {
                     }
                 }
 
-                // When scrolling stops, preload upcoming items in both directions
-                // so that videos the user might tap next already have cached stream info.
                 if (newState == RecyclerView.SCROLL_STATE_IDLE) {
-                    preloadUpcomingItems(recyclerView)
+                    checkInfiniteScroll(recyclerView)
                 }
             }
         })
@@ -524,20 +495,6 @@ class FeedFragment : BaseStateFragment<FeedState>() {
             }
         }
 
-        // Reset preload tracking for the new feed load so we preload from the start again.
-        preloadedPositions.clear()
-        isPreloading = false
-
-        // Pre-extract stream info for the first batch of feed items in the background
-        // so that the stream info is cached by the time the user clicks on a video,
-        // reducing video start-up delay. Additional items are preloaded on scroll stop
-        // (see the RecyclerView.OnScrollListener in onViewCreated) to prevent
-        // buffering when scrolling fast through the feed.
-        preloadStreamInfo(loadedState.items.take(PRELOAD_AHEAD))
-        for (i in 0 until kotlin.math.min(PRELOAD_AHEAD, loadedState.items.size)) {
-            preloadedPositions.add(i)
-        }
-
         listState?.run {
             feedBinding.itemsList.layoutManager?.onRestoreInstanceState(listState)
             listState = null
@@ -795,114 +752,24 @@ class FeedFragment : BaseStateFragment<FeedState>() {
     }
 
     /**
-     * Pre-extracts stream info for the given feed items in the background so that
-     * the stream info is cached by the time the user clicks on a video, reducing
-     * video start-up delay. Uses {@link ExtractorHelper#getStreamInfo} which
-     * respects the in-memory and disk cache.
+     * Triggers loading more feed content when the user scrolls near the bottom
+     * ({@link #hasMoreContentToLoad()}). Background {@code StreamInfo} preloading was removed
+     * because extracting unviewed videos floods YouTube's InnerTube endpoints and triggers
+     * HTTP 403 playback errors.
      */
-    private fun preloadStreamInfo(items: List<Item<*>>) {
-        val streamItems = items.filterIsInstance<StreamItem>()
-        if (streamItems.isEmpty()) return
-
-        disposables.add(
-            Flowable.fromIterable(streamItems)
-                // Extract stream info with low concurrency so scrolling doesn't flood
-                // YouTube InnerTube or trigger HTTP 403 rate limiting.
-                .flatMap({ item ->
-                    val stream = item.streamWithState.stream
-                    // forceLoad=false so cached info is used if available,
-                    // otherwise it fetches and caches for next time.
-                    ExtractorHelper.getStreamInfo(stream.serviceId, stream.url, false)
-                        .toFlowable()
-                        .onErrorResumeNext { _: Throwable -> Flowable.empty<StreamInfo>() } // ignore errors - best-effort
-                }, 2)
-                .subscribeOn(Schedulers.io())
-                .subscribe(
-                    { /* preloading complete */ },
-                    { /* ignore errors - preloading is best-effort */ }
-                )
-        )
-    }
-
-    /**
-     * Pre-extracts stream info for items coming into view as the user scrolls down.
-     * Prevents buffering when scrolling fast: items ahead of the visible area already
-     * have their stream info cached by the time the user taps them.
-     */
-    /**
-     * Pre-extracts stream info for items around the currently visible area as the user scrolls.
-     * Prevents buffering when scrolling fast: items ahead of (and behind) the visible area
-     * already have their stream info cached by the time the user taps them.
-     * <p>
-     * Positions are always added to {@link #preloadedPositions} so that scrolling back up
-     * re-uses cached data instead of re-preloading. The actual network extraction is skipped
-     * while a batch is already in flight ({@link #isPreloading}) to avoid flooding the network.
-     * <p>
-     * When the user scrolls near the bottom and there are more items to load
-     * ({@link #hasMoreContentToLoad()}), a feed reload is triggered to fetch new content —
-     * giving an infinite home feed scrolling experience.
-     */
-    private fun preloadUpcomingItems(recyclerView: RecyclerView) {
+    private fun checkInfiniteScroll(recyclerView: RecyclerView) {
         val layoutManager = recyclerView.layoutManager ?: return
-        // findLastVisibleItemPosition() is on LinearLayoutManager (GridLayoutManager extends it)
         val lastVisible = (layoutManager as? androidx.recyclerview.widget.LinearLayoutManager)
-                ?.findLastVisibleItemPosition() ?: RecyclerView.NO_POSITION
-        val firstVisible = (layoutManager as? androidx.recyclerview.widget.LinearLayoutManager)
-                ?.findFirstVisibleItemPosition() ?: 0
+            ?.findLastVisibleItemPosition() ?: RecyclerView.NO_POSITION
         if (lastVisible == RecyclerView.NO_POSITION) return
 
         val itemCount = groupAdapter.itemCount
         if (itemCount == 0) return
 
-        // /////////////////////////////////////////////////////////////////////////
-        // Infinite scrolling: load more content when near the bottom
-        // /////////////////////////////////////////////////////////////////////////
         val visibleThreshold = 5
         if (lastVisible >= itemCount - visibleThreshold && hasMoreContentToLoad()) {
             triggerLoadMoreContent()
         }
-
-        // Determine the range to preload: from firstVisible - PRELOAD_AHEAD to
-        // lastVisible + PRELOAD_AHEAD, clamped to valid indices.
-        val start = kotlin.math.max(0, firstVisible - PRELOAD_AHEAD)
-        val end = kotlin.math.min(itemCount - 1, lastVisible + PRELOAD_AHEAD)
-
-        // Always track positions in the set so scrolling back up re-uses cached data.
-        val positionsToTrack = mutableListOf<Int>()
-        val positionsToPreload = mutableListOf<Int>()
-        for (i in start..end) {
-            if (i !in preloadedPositions) {
-                positionsToTrack.add(i)
-                if (!isPreloading) {
-                    positionsToPreload.add(i)
-                }
-            }
-        }
-        // Mark all tracked positions as preloaded so we never re-preload them.
-        preloadedPositions.addAll(positionsToTrack)
-
-        if (positionsToPreload.isEmpty()) return
-
-        isPreloading = true
-
-        val itemsToPreload = mutableListOf<StreamItem>()
-        for (i in positionsToPreload) {
-            val item = groupAdapter.getItem(i)
-            if (item is StreamItem) {
-                itemsToPreload.add(item)
-            }
-        }
-        if (itemsToPreload.isEmpty()) {
-            isPreloading = false
-            return
-        }
-
-        preloadStreamInfo(itemsToPreload)
-
-        // Reset the debounce flag after a short delay so subsequent scrolls can preload more.
-        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
-            isPreloading = false
-        }, 800)
     }
 
     /**

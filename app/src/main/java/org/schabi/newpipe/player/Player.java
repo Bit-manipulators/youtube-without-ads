@@ -132,10 +132,12 @@ import org.schabi.newpipe.util.image.CoilHelper;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.IntStream;
 
 import coil3.target.Target;
 import io.reactivex.rxjava3.android.schedulers.AndroidSchedulers;
+import io.reactivex.rxjava3.core.Completable;
 import io.reactivex.rxjava3.core.Observable;
 import io.reactivex.rxjava3.core.Single;
 import io.reactivex.rxjava3.disposables.CompositeDisposable;
@@ -238,10 +240,18 @@ public final class Player implements PlaybackListener, Listener {
      * Audio-only mode does not mean that player type is background, but that the player was
      * minimized to background and will change to the original player type automatically.
      */
+    private static final int MAX_HTTP_403_RETRIES = 3;
+    private static final long[] HTTP_403_RETRY_DELAYS_MILLIS = {500L, 1500L, 3000L};
+    private static final long HTTP_403_RETRY_RESET_MS = TimeUnit.SECONDS.toMillis(15);
+
     private boolean isAudioOnly = false;
     private boolean isPrepared = false;
     @Nullable
     private PlayQueueItem lastHttp403RetriedItem = null;
+    private int http403RetryCount = 0;
+    private long lastHttp403RetryTimestampMs = 0L;
+    @NonNull
+    private final SerialDisposable http403RetryDisposable = new SerialDisposable();
 
     /*//////////////////////////////////////////////////////////////////////////
     // UIs, listeners and disposables
@@ -617,7 +627,7 @@ public final class Player implements PlaybackListener, Listener {
         setPlaybackParameters(savedParameters.speed, savedParameters.pitch, playbackSkipSilence);
 
         playQueue = queue;
-        lastHttp403RetriedItem = null;
+        resetHttp403RetryState();
         playQueue.init();
         reloadPlayQueueManager();
 
@@ -697,6 +707,7 @@ public final class Player implements PlaybackListener, Listener {
         if (playQueueManager != null) {
             playQueueManager.dispose();
         }
+        http403RetryDisposable.set(null);
     }
 
     public void destroy() {
@@ -1196,7 +1207,6 @@ public final class Player implements PlaybackListener, Listener {
         if (DEBUG) {
             Log.d(TAG, "onPrepared() called with: playWhenReady = [" + playWhenReady + "]");
         }
-        lastHttp403RetriedItem = null;
 
         UIs.call(PlayerUi::onPrepared);
     }
@@ -1623,23 +1633,66 @@ public final class Player implements PlaybackListener, Listener {
         }
     }
 
+    private void resetHttp403RetryState() {
+        http403RetryDisposable.set(null);
+        lastHttp403RetriedItem = null;
+        http403RetryCount = 0;
+        lastHttp403RetryTimestampMs = 0L;
+    }
+
     private boolean tryRecoverFromHttp403(@NonNull final PlaybackException error) {
-        if (!isHttp403Error(error) || playQueue == null) {
+        if (!isHttp403Error(error) || playQueue == null || exoPlayerIsNull()) {
             return false;
         }
         final PlayQueueItem failedItem = playQueue.getItem();
-        if (failedItem == null || failedItem == lastHttp403RetriedItem) {
+        if (failedItem == null) {
             return false;
         }
-        Log.w(TAG, "HTTP 403 on stream playback, invalidating InfoCache and retrying: "
-                + failedItem.getUrl());
+
+        final long now = System.currentTimeMillis();
+        if (failedItem != lastHttp403RetriedItem
+                || now - lastHttp403RetryTimestampMs > HTTP_403_RETRY_RESET_MS) {
+            http403RetryCount = 0;
+        }
+        if (http403RetryCount >= MAX_HTTP_403_RETRIES) {
+            Log.w(TAG, "HTTP 403 recovery exhausted (" + MAX_HTTP_403_RETRIES
+                    + " retries) for: " + failedItem.getUrl());
+            return false;
+        }
+
+        final int attemptIndex = http403RetryCount;
+        http403RetryCount++;
         lastHttp403RetriedItem = failedItem;
-        InfoCache.getInstance().removeInfo(
-                failedItem.getServiceId(), failedItem.getUrl(), InfoCache.Type.STREAM);
+        lastHttp403RetryTimestampMs = now;
+
+        final long delayMs = HTTP_403_RETRY_DELAYS_MILLIS[
+                Math.min(attemptIndex, HTTP_403_RETRY_DELAYS_MILLIS.length - 1)];
+
+        Log.w(TAG, "HTTP 403 on stream playback (attempt " + http403RetryCount + "/"
+                + MAX_HTTP_403_RETRIES + "), refreshing stream info in " + delayMs + "ms: "
+                + failedItem.getUrl());
+
+        if (attemptIndex == 0) {
+            InfoCache.getInstance().removeInfo(
+                    failedItem.getServiceId(), failedItem.getUrl(), InfoCache.Type.STREAM);
+        } else {
+            InfoCache.getInstance().clearStreamCache();
+        }
+        failedItem.markForceRefresh();
+
         if (isPrepared || failedItem.getRecoveryPosition() == PlayQueueItem.RECOVERY_UNSET) {
             setRecovery();
         }
-        reloadPlayQueueManager();
+        changeState(STATE_BUFFERING);
+
+        http403RetryDisposable.set(Completable.timer(delayMs, TimeUnit.MILLISECONDS,
+                        AndroidSchedulers.mainThread())
+                .subscribe(() -> {
+                    if (playQueue != null && playQueue.getItem() == failedItem
+                            && !exoPlayerIsNull()) {
+                        reloadPlayQueueManager();
+                    }
+                }));
         return true;
     }
 

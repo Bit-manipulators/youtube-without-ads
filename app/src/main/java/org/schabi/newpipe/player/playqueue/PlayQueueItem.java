@@ -37,6 +37,7 @@ public class PlayQueueItem implements Serializable {
 
     private long recoveryPosition;
     private Throwable error;
+    private transient volatile boolean forceRefresh;
 
     public PlayQueueItem(@NonNull final StreamInfo info) {
         this(info.getName(), info.getUrl(), info.getServiceId(), info.getDuration(),
@@ -137,9 +138,19 @@ public class PlayQueueItem implements Serializable {
         return error;
     }
 
+    public void markForceRefresh() {
+        forceRefresh = true;
+    }
+
+    public boolean isForceRefreshPending() {
+        return forceRefresh;
+    }
+
     @NonNull
     public Single<StreamInfo> getStream() {
-        return ExtractorHelper.getStreamInfo(this.serviceId, this.url, false)
+        final boolean forceLoad = forceRefresh;
+        forceRefresh = false;
+        return ExtractorHelper.getStreamInfo(this.serviceId, this.url, forceLoad)
                 .subscribeOn(Schedulers.io())
                 .doOnError(throwable -> error = throwable);
     }

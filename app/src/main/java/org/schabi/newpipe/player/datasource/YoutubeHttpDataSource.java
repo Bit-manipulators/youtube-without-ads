@@ -42,6 +42,8 @@ import com.google.common.collect.Sets;
 import com.google.common.net.HttpHeaders;
 
 import org.schabi.newpipe.DownloaderImpl;
+import org.schabi.newpipe.extractor.NewPipe;
+import org.schabi.newpipe.extractor.localization.Localization;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -375,13 +377,20 @@ public final class YoutubeHttpDataSource extends BaseDataSource implements HttpD
         bytesToRead = 0;
         transferInitializing(dataSpecParameter);
 
-        final HttpURLConnection httpURLConnection;
-        final String responseMessage;
+        HttpURLConnection httpURLConnection;
+        String responseMessage;
         try {
-            this.connection = makeConnection(dataSpec);
+            this.connection = makeConnection(dataSpec, true);
             httpURLConnection = this.connection;
             responseCode = httpURLConnection.getResponseCode();
             responseMessage = httpURLConnection.getResponseMessage();
+            if (responseCode == HttpURLConnection.HTTP_FORBIDDEN) {
+                closeConnectionQuietly();
+                this.connection = makeConnection(dataSpec, false);
+                httpURLConnection = this.connection;
+                responseCode = httpURLConnection.getResponseCode();
+                responseMessage = httpURLConnection.getResponseMessage();
+            }
         } catch (final IOException e) {
             closeConnectionQuietly();
             throw HttpDataSourceException.createForIOException(e, dataSpec,
@@ -531,11 +540,12 @@ public final class YoutubeHttpDataSource extends BaseDataSource implements HttpD
     }
 
     @NonNull
-    private HttpURLConnection makeConnection(@NonNull final DataSpec dataSpecToUse)
+    private HttpURLConnection makeConnection(@NonNull final DataSpec dataSpecToUse,
+                                             final boolean usePost)
             throws IOException {
         URL url = new URL(dataSpecToUse.uri.toString());
-        @HttpMethod int httpMethod = dataSpecToUse.httpMethod;
-        @Nullable byte[] httpBody = dataSpecToUse.httpBody;
+        @HttpMethod int httpMethod = usePost ? dataSpecToUse.httpMethod : DataSpec.HTTP_METHOD_GET;
+        @Nullable byte[] httpBody = usePost ? dataSpecToUse.httpBody : null;
         final long position = dataSpecToUse.position;
         final long length = dataSpecToUse.length;
         final boolean allowGzip = dataSpecToUse.isFlagSet(DataSpec.FLAG_ALLOW_GZIP);
@@ -544,15 +554,17 @@ public final class YoutubeHttpDataSource extends BaseDataSource implements HttpD
             // HttpURLConnection disallows cross-protocol redirects, but otherwise performs
             // redirection automatically. This is the behavior we want, so use it.
             return makeConnection(url, httpMethod, httpBody, position, length, allowGzip, true,
-                    dataSpecToUse.httpRequestHeaders);
+                    dataSpecToUse.httpRequestHeaders, usePost);
         }
 
         // We need to handle redirects ourselves to allow cross-protocol redirects or to keep the
         // POST request method for 302.
         int redirectCount = 0;
+        boolean currentUsePost = usePost;
         while (redirectCount++ <= MAX_REDIRECTS) {
             final HttpURLConnection httpURLConnection = makeConnection(url, httpMethod, httpBody,
-                    position, length, allowGzip, false, dataSpecToUse.httpRequestHeaders);
+                    position, length, allowGzip, false, dataSpecToUse.httpRequestHeaders,
+                    currentUsePost);
             final int httpURLConnectionResponseCode = httpURLConnection.getResponseCode();
             final String location = httpURLConnection.getHeaderField("Location");
             if ((httpMethod == DataSpec.HTTP_METHOD_GET || httpMethod == DataSpec.HTTP_METHOD_HEAD)
@@ -571,11 +583,12 @@ public final class YoutubeHttpDataSource extends BaseDataSource implements HttpD
                     || httpURLConnectionResponseCode == HttpURLConnection.HTTP_SEE_OTHER)) {
                 httpURLConnection.disconnect();
                 final boolean shouldKeepPost = keepPostFor302Redirects
-                        && responseCode == HttpURLConnection.HTTP_MOVED_TEMP;
+                        && httpURLConnectionResponseCode == HttpURLConnection.HTTP_MOVED_TEMP;
                 if (!shouldKeepPost) {
                     // POST request follows the redirect and is transformed into a GET request.
                     httpMethod = DataSpec.HTTP_METHOD_GET;
                     httpBody = null;
+                    currentUsePost = false;
                 }
                 url = handleRedirect(url, location, dataSpecToUse);
             } else {
@@ -614,7 +627,8 @@ public final class YoutubeHttpDataSource extends BaseDataSource implements HttpD
             final long length,
             final boolean allowGzip,
             final boolean followRedirects,
-            final Map<String, String> requestParameters) throws IOException {
+            final Map<String, String> requestParameters,
+            final boolean usePost) throws IOException {
         // This is the method that contains breaking changes with respect to DefaultHttpDataSource!
 
         String requestUrl = url.toString();
@@ -668,7 +682,7 @@ public final class YoutubeHttpDataSource extends BaseDataSource implements HttpD
 
         if (isVisionOsStreamingUrl(requestUrl)) {
             httpURLConnection.setRequestProperty(HttpHeaders.USER_AGENT,
-                    getVisionOsUserAgent(null));
+                    getVisionOsUserAgent(getPreferredLocalizationOrNull()));
         } else {
             // non-mobile user agent
             httpURLConnection.setRequestProperty(HttpHeaders.USER_AGENT, DownloaderImpl.USER_AGENT);
@@ -677,17 +691,31 @@ public final class YoutubeHttpDataSource extends BaseDataSource implements HttpD
         httpURLConnection.setRequestProperty(HttpHeaders.ACCEPT_ENCODING,
                 allowGzip ? "gzip" : "identity");
         httpURLConnection.setInstanceFollowRedirects(followRedirects);
-        // Most clients use POST requests to fetch contents
-        httpURLConnection.setRequestMethod("POST");
-        httpURLConnection.setDoOutput(true);
-        httpURLConnection.setFixedLengthStreamingMode(POST_BODY.length);
-        httpURLConnection.connect();
+        if (usePost) {
+            // Most clients use POST requests to fetch contents
+            httpURLConnection.setRequestMethod("POST");
+            httpURLConnection.setDoOutput(true);
+            httpURLConnection.setFixedLengthStreamingMode(POST_BODY.length);
+            httpURLConnection.connect();
 
-        final OutputStream os = httpURLConnection.getOutputStream();
-        os.write(POST_BODY);
-        os.close();
+            final OutputStream os = httpURLConnection.getOutputStream();
+            os.write(POST_BODY);
+            os.close();
+        } else {
+            httpURLConnection.setRequestMethod("GET");
+            httpURLConnection.connect();
+        }
 
         return httpURLConnection;
+    }
+
+    @Nullable
+    private static Localization getPreferredLocalizationOrNull() {
+        try {
+            return NewPipe.getPreferredLocalization();
+        } catch (final Exception ignored) {
+            return null;
+        }
     }
 
     /**
