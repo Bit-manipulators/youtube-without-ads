@@ -101,11 +101,12 @@
 
 ---
 
-## 🚀 What's New in v4.16.8
+## 🚀 What's New in v4.16.9
 
-- **Voice Search Without `RECORD_AUDIO` Permission**: Migrated voice search to Android's system `RecognizerIntent` dialog via `ActivityResultLauncher` so voice search keeps working with fewer sensitive permissions.
-- **Manifest Permission Cleanup**: Removed `android.permission.RECORD_AUDIO` and the invalid `android.permission.AUDIO_SETTINGS` permission, and added the `RECOGNIZE_SPEECH` `<queries>` intent for Android 11+ compatibility.
-- **CI Auto-Sync**: GitHub Actions now automatically updates `README.md` download links and alt text alongside the SVG badges on each release.
+- **Upgraded Home & Feed Engine**: Multi-source recommendations combining related videos from watch history, weighted search/watch interests, subscriptions, and discovery topics with round-robin continuation pagination, channel diversity caps, watched-video filtering, Unicode-safe keyword extraction, parallel home loading (`Single.zip`), and `3:1` interleaving with trending.
+- **Endless Scrolling & Faster Queries**: Added bounded `StreamHistoryDAO` SQL queries with a 5-minute cached interest profile, fixed overflow/duplicate buffer bugs, made home feed deduplication thread-safe, and replaced the one-shot subscription feed scroll stop guard with cooldown retries.
+- **Top-to-Bottom Image Loading**: Added a FIFO Coil 3 `Interceptor` with `Mutex` so thumbnails and avatars render sequentially from top to bottom.
+- **Playback, Update & Reliability Fixes**: Removed the hardcoded Restricted Mode flag from default cookies, added bounded retry/backoff for network/timeout errors (#24), preserved existing multi-item play queues, fixed history state threshold, validated HTTP 2xx on update checks, deduplicated update dialogs, and tightened `InfoCache` stream key matching.
 
 ---
 
