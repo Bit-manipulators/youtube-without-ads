@@ -7,6 +7,17 @@ on:
     tags:
       - "v*"
   workflow_dispatch:
+    inputs:
+      draft:
+        description: 'Create a draft prerelease for testing only'
+        required: false
+        type: boolean
+        default: false
+      release_tag:
+        description: 'Optional tag override (e.g. v4.16.8-test)'
+        required: false
+        type: string
+        default: ''
 
 permissions:
   contents: write
@@ -17,13 +28,14 @@ jobs:
 
     steps:
     - name: Checkout repository
-      uses: actions/checkout@v4
+      uses: actions/checkout@v6
 
     - name: Update download badges and README links with project version
+      if: ${{ !inputs.draft }}
       run: ./scripts/update-version-badges.sh
 
     - name: Commit badge and README changes if version was bumped
-      if: github.ref == 'refs/heads/main'
+      if: github.ref == 'refs/heads/main' && !inputs.draft
       run: |
         git config user.name "github-actions[bot]"
         git config user.email "github-actions[bot]@users.noreply.github.com"
@@ -34,7 +46,7 @@ jobs:
         fi
 
     - name: Set up JDK 21
-      uses: actions/setup-java@v4
+      uses: actions/setup-java@v5
       with:
         java-version: '21'
         distribution: 'temurin'
@@ -60,6 +72,9 @@ jobs:
 
     - name: Prepare Release Asset
       id: prepare_release
+      env:
+        INPUT_TAG: ${{ inputs.release_tag }}
+        IS_DRAFT: ${{ inputs.draft }}
       run: |
         mkdir -p release-output
         echo "Searching for APKs..."
@@ -74,19 +89,29 @@ jobs:
         # Dynamically extract version from buildSrc ProjectConfig.kt
         VERSION=$(grep -oP 'NEWPIPE_VERSION_NAME\s*=\s*"\K[^"]+' buildSrc/src/main/kotlin/ProjectConfig.kt | head -n 1)
         SHORT_VERSION=$(echo "$VERSION" | sed -E 's/\.0$//')
-        TAG="v${SHORT_VERSION}"
+        if [ -n "$INPUT_TAG" ]; then
+          TAG="$INPUT_TAG"
+        else
+          TAG="v${SHORT_VERSION}"
+        fi
 
-        echo "Detected Version: $VERSION (Tag: $TAG)"
+        echo "Detected Version: $VERSION (Tag: $TAG, Draft: ${IS_DRAFT:-false})"
         echo "RELEASE_TAG=$TAG" >> $GITHUB_ENV
-        echo "RELEASE_NAME=AdFreeYT $TAG" >> $GITHUB_ENV
+        if [ "$IS_DRAFT" = "true" ]; then
+          echo "RELEASE_NAME=AdFreeYT $TAG (Testing Draft)" >> $GITHUB_ENV
+        else
+          echo "RELEASE_NAME=AdFreeYT $TAG" >> $GITHUB_ENV
+        fi
 
-        # Copy APK with exact version tag and generic latest name
+        # Copy APK with exact version tag (and generic latest name only for non-draft releases)
         cp "$APK_PATH" "release-output/AdFreeYT_${TAG}.apk"
-        cp "$APK_PATH" "release-output/AdFreeYT_latest.apk"
+        if [ "$IS_DRAFT" != "true" ]; then
+          cp "$APK_PATH" "release-output/AdFreeYT_latest.apk"
+        fi
         ls -lh release-output/
 
     - name: Upload Artifact
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@v7
       with:
         name: AdFreeYT-apk
         path: release-output/*.apk
@@ -97,7 +122,7 @@ jobs:
       with:
         name: ${{ env.RELEASE_NAME }}
         tag_name: ${{ env.RELEASE_TAG }}
-        draft: false
-        prerelease: false
+        draft: ${{ inputs.draft == true }}
+        prerelease: ${{ inputs.draft == true }}
         generate_release_notes: true
         files: release-output/*.apk

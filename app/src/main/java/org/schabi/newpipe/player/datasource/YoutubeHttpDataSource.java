@@ -7,8 +7,6 @@
 
 package org.schabi.newpipe.player.datasource;
 
-import static com.google.android.exoplayer2.upstream.DefaultHttpDataSource.DEFAULT_CONNECT_TIMEOUT_MILLIS;
-import static com.google.android.exoplayer2.upstream.DefaultHttpDataSource.DEFAULT_READ_TIMEOUT_MILLIS;
 import static com.google.android.exoplayer2.upstream.HttpUtil.buildRangeRequestHeader;
 import static com.google.android.exoplayer2.util.Assertions.checkNotNull;
 import static com.google.android.exoplayer2.util.Util.castNonNull;
@@ -615,6 +613,7 @@ public final class YoutubeHttpDataSource extends BaseDataSource implements HttpD
      * @param allowGzip         Whether to allow the use of gzip.
      * @param followRedirects   Whether to follow redirects.
      * @param requestParameters parameters (HTTP headers) to include in request.
+     * @param usePost           whether to send a POST request ({@code false} for GET fallback).
      * @return the connection opened
      */
     @SuppressWarnings("checkstyle:ParameterNumber")

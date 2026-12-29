@@ -1,6 +1,6 @@
 package org.schabi.newpipe.settings;
 
-import android.app.AlertDialog;
+import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
@@ -8,6 +8,7 @@ import android.os.Bundle;
 import android.text.TextUtils;
 import android.widget.Toast;
 
+import androidx.appcompat.app.AlertDialog;
 import androidx.preference.Preference;
 import androidx.preference.PreferenceManager;
 import androidx.work.WorkInfo;
@@ -21,6 +22,8 @@ import org.schabi.newpipe.util.ReleaseVersionUtil;
 import java.util.UUID;
 
 public class UpdateSettingsFragment extends BasePreferenceFragment {
+    private AlertDialog updateDialog;
+
     private final Preference.OnPreferenceChangeListener updatePreferenceChange = (p, nVal) -> {
         final boolean checkForUpdates = (boolean) nVal;
         defaultPreferences.edit()
@@ -82,13 +85,16 @@ public class UpdateSettingsFragment extends BasePreferenceFragment {
         if (context == null || !isAdded()) {
             return;
         }
+        if (updateDialog != null && updateDialog.isShowing()) {
+            return;
+        }
         final String latestVersion = defaultPreferences.getString("latest_available_version", null);
         final String apkUrl = defaultPreferences.getString("latest_available_apk_url", null);
         if (TextUtils.isEmpty(latestVersion) || !ReleaseVersionUtil.INSTANCE.isNewerVersion(
                 latestVersion, BuildConfig.VERSION_NAME)) {
             return;
         }
-        new AlertDialog.Builder(context)
+        updateDialog = new AlertDialog.Builder(context)
                 .setTitle("AdFreeYT Update Available")
                 .setMessage("Version " + latestVersion
                         + " is available with latest bug fixes & improvements.\n\n"
@@ -99,9 +105,15 @@ public class UpdateSettingsFragment extends BasePreferenceFragment {
                             : NewVersionWorker.GITHUB_RELEASES_LATEST_PAGE;
                     final Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
                     intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                    startActivity(intent);
+                    try {
+                        startActivity(intent);
+                    } catch (final ActivityNotFoundException e) {
+                        Toast.makeText(context, R.string.no_app_to_open_intent,
+                                Toast.LENGTH_SHORT).show();
+                    }
                 })
                 .setNegativeButton("Later", (d, w) -> d.dismiss())
+                .setOnDismissListener(d -> updateDialog = null)
                 .show();
     }
 

@@ -92,10 +92,10 @@ class NewVersionWorker(
     }
 
     @Throws(IOException::class, ReCaptchaException::class)
-    private fun checkNewVersion() {
+    private fun checkNewVersion(): Boolean {
         // Check if the current apk is a github one or not.
         if (!ReleaseVersionUtil.isReleaseApk) {
-            return
+            return true
         }
 
         if (!inputData.getBoolean(IS_MANUAL, false)) {
@@ -104,16 +104,16 @@ class NewVersionWorker(
             // to reduce the number of API requests.
             val expiry = prefs.getLong(applicationContext.getString(R.string.update_expiry_key), 0)
             if (!ReleaseVersionUtil.isLastUpdateCheckExpired(expiry)) {
-                return
+                return true
             }
         }
 
         // Make a network request to get latest AdFreeYT release data from GitHub.
         val response = DownloaderImpl.getInstance().get(GITHUB_RELEASES_API_URL)
-        handleResponse(response)
+        return handleResponse(response)
     }
 
-    private fun handleResponse(response: Response) {
+    private fun handleResponse(response: Response): Boolean {
         val prefs = PreferenceManager.getDefaultSharedPreferences(applicationContext)
         try {
             val newExpiry = ReleaseVersionUtil.coerceUpdateCheckExpiry(response.getHeader("expires"))
@@ -126,10 +126,19 @@ class NewVersionWorker(
             }
         }
 
+        if (response.responseCode() !in 200..299) {
+            Log.w(
+                TAG,
+                "GitHub releases API returned HTTP ${response.responseCode()}: " +
+                    response.responseMessage()
+            )
+            return false
+        }
+
         // Parse the GitHub Releases JSON response
-        try {
+        return try {
             val releaseObj = JsonParser.`object`().from(response.responseBody())
-            val tagName = releaseObj.getString("tag_name") ?: return
+            val tagName = releaseObj.getString("tag_name") ?: return false
             val cleanVersion = tagName.removePrefix("v").trim()
 
             var apkUrl: String? = null
@@ -147,17 +156,16 @@ class NewVersionWorker(
                 }
             }
             compareAppVersionAndShowNotification(cleanVersion, apkUrl)
+            true
         } catch (e: Exception) {
-            if (DEBUG) {
-                Log.w(TAG, "Could not parse GitHub release API: invalid json", e)
-            }
+            Log.w(TAG, "Could not parse GitHub release API: invalid json", e)
+            false
         }
     }
 
     override fun doWork(): Result {
         return try {
-            checkNewVersion()
-            Result.success()
+            if (checkNewVersion()) Result.success() else Result.failure()
         } catch (e: IOException) {
             Log.w(TAG, "Could not fetch GitHub API: probably network problem", e)
             Result.failure()

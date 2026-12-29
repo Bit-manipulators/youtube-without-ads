@@ -427,28 +427,47 @@ public class MainActivity extends AppCompatActivity {
         checkAndShowInAppUpdatePrompt();
     }
 
+    private AlertDialog updatePromptDialog;
+
     public void checkAndShowInAppUpdatePrompt() {
         try {
+            if (updatePromptDialog != null && updatePromptDialog.isShowing()) {
+                return;
+            }
             final SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(this);
             final String latestVersion = prefs.getString("latest_available_version", null);
             final String apkUrl = prefs.getString("latest_available_apk_url", null);
             final String dismissedVersion = prefs.getString("dismissed_update_version", null);
-            if (!TextUtils.isEmpty(latestVersion) && !TextUtils.equals(latestVersion, dismissedVersion)) {
-                if (ReleaseVersionUtil.INSTANCE.isNewerVersion(latestVersion, BuildConfig.VERSION_NAME)) {
-                    new AlertDialog.Builder(this)
+            if (!TextUtils.isEmpty(latestVersion)
+                    && !TextUtils.equals(latestVersion, dismissedVersion)) {
+                if (ReleaseVersionUtil.INSTANCE.isNewerVersion(
+                        latestVersion, BuildConfig.VERSION_NAME)) {
+                    updatePromptDialog = new AlertDialog.Builder(this)
                             .setTitle("AdFreeYT Update Available")
-                            .setMessage("Version " + latestVersion + " is available with latest bug fixes & improvements.\n\nUpdate now with zero data loss.")
+                            .setMessage("Version " + latestVersion
+                                    + " is available with latest bug fixes & improvements.\n\n"
+                                    + "Update now with zero data loss.")
                             .setPositiveButton("Update Now", (d, w) -> {
                                 final String url = !TextUtils.isEmpty(apkUrl) ? apkUrl
                                         : "https://github.com/Bit-manipulators/youtube-without-ads/releases/latest";
-                                final Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+                                final Intent intent =
+                                        new Intent(Intent.ACTION_VIEW, Uri.parse(url));
                                 intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                                startActivity(intent);
+                                try {
+                                    startActivity(intent);
+                                } catch (final android.content.ActivityNotFoundException e) {
+                                    android.widget.Toast.makeText(this,
+                                            R.string.no_app_to_open_intent,
+                                            android.widget.Toast.LENGTH_SHORT).show();
+                                }
                             })
                             .setNegativeButton("Later", (d, w) -> {
-                                prefs.edit().putString("dismissed_update_version", latestVersion).apply();
+                                prefs.edit()
+                                        .putString("dismissed_update_version", latestVersion)
+                                        .apply();
                                 d.dismiss();
                             })
+                            .setOnDismissListener(d -> updatePromptDialog = null)
                             .setCancelable(true)
                             .show();
                 }
@@ -710,6 +729,12 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onDestroy() {
         super.onDestroy();
+        if (updatePromptDialog != null) {
+            if (updatePromptDialog.isShowing()) {
+                updatePromptDialog.dismiss();
+            }
+            updatePromptDialog = null;
+        }
         floatingControlsHandler.removeCallbacksAndMessages(null);
         if (!isChangingConfigurations()) {
             StateSaver.clearStateFiles();

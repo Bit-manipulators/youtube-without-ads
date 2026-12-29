@@ -100,7 +100,7 @@ public final class DownloaderImpl extends Downloader {
         final String youtubeCookie = url.contains(YOUTUBE_DOMAIN)
                 ? getCookie(YOUTUBE_RESTRICTED_MODE_COOKIE_KEY) : null;
         final String defaultConsent = url.contains(YOUTUBE_DOMAIN)
-                ? "SOCS=CAESEwgDEgk2ODE4NDk2NDcaAmVuIAEaBgiA_LyaBg; PREF=f2=8000000&tz=UTC" : null;
+                ? "SOCS=CAESEwgDEgk2ODE4NDk2NDcaAmVuIAEaBgiA_LyaBg; PREF=tz=UTC" : null;
 
         // Recaptcha and default consent cookies are added
         return Stream.of(youtubeCookie, getCookie(ReCaptchaActivity.RECAPTCHA_COOKIES_KEY), defaultConsent)

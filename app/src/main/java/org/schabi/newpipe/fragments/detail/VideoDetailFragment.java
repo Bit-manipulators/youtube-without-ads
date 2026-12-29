@@ -966,14 +966,7 @@ public final class VideoDetailFragment
                     } else {
                         handleResult(result);
                         showContent();
-                        final long recoveryPos = (playQueue != null && playQueue.getItem() != null)
-                                ? playQueue.getItem().getRecoveryPosition()
-                                : PlayQueueItem.RECOVERY_UNSET;
-                        final long durationMillis = result.getDuration() * 1000L;
-                        if (recoveryPos != PlayQueueItem.RECOVERY_UNSET
-                                && (durationMillis <= 0 || recoveryPos < durationMillis - 3000L)) {
-                            playQueue = new SinglePlayQueue(result, recoveryPos);
-                        } else if (playQueue == null || playQueue.isEmpty()) {
+                        if (playQueue == null || playQueue.isEmpty()) {
                             playQueue = new SinglePlayQueue(result);
                         }
                         if (addToBackStack) {

@@ -41,7 +41,8 @@ data class StreamStateEntity(
      * @return whether this stream state entity should be saved or not
      */
     fun isValid(durationInSeconds: Long): Boolean {
-        return progressMillis >= PLAYBACK_SAVE_THRESHOLD_START_MILLISECONDS
+        return progressMillis > PLAYBACK_SAVE_THRESHOLD_START_MILLISECONDS ||
+            progressMillis > durationInSeconds * 1000 / 4
     }
 
     /**
@@ -69,9 +70,9 @@ data class StreamStateEntity(
 
         /**
          * Playback state will not be saved, if playback time is less than this threshold
-         * (0ms).
+         * (5000ms = 5s).
          */
-        const val PLAYBACK_SAVE_THRESHOLD_START_MILLISECONDS = 0L
+        const val PLAYBACK_SAVE_THRESHOLD_START_MILLISECONDS = 5000L
 
         /**
          * Stream will be considered finished if the playback time left exceeds this threshold

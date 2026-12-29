@@ -742,6 +742,7 @@ class FeedFragment : BaseStateFragment<FeedState>() {
 
     override fun reloadContent() {
         hideNewItemsLoaded(false)
+        lastLoadMoreNotLoadedCount = -1
 
         getActivity()?.startService(
             Intent(requireContext(), FeedLoadService::class.java).apply {
@@ -750,6 +751,8 @@ class FeedFragment : BaseStateFragment<FeedState>() {
         )
         listState = null
     }
+
+    private var lastLoadMoreNotLoadedCount = -1
 
     /**
      * Triggers loading more feed content when the user scrolls near the bottom
@@ -773,35 +776,32 @@ class FeedFragment : BaseStateFragment<FeedState>() {
     }
 
     /**
-     * Returns true if there is more feed content to load from the network.
-     * Checks the {@link FeedState.LoadedState#notLoadedCount} which tracks
-     * feed groups whose streams haven't been fetched yet.
+     * Returns true if there is more feed content to load from the network and we haven't
+     * already attempted a bottom-scroll load for the current {@code notLoadedCount}.
      */
     private fun hasMoreContentToLoad(): Boolean {
         val state = viewModel.stateLiveData.value
-        return if (state is FeedState.LoadedState) {
-            state.notLoadedCount > 0
-        } else {
-            false
-        }
+        return state is FeedState.LoadedState &&
+            state.notLoadedCount > 0 &&
+            state.notLoadedCount != lastLoadMoreNotLoadedCount
     }
 
     /**
      * Triggers a feed reload to fetch more content from the network.
      * Used for infinite scrolling when the user reaches the bottom of the feed.
-     * Preserves the current scroll position so the user doesn't lose their place.
      */
     private fun triggerLoadMoreContent() {
         if (isRefreshing) return
-        // Save scroll position before reload (reloadContent resets listState)
+        val state = viewModel.stateLiveData.value as? FeedState.LoadedState ?: return
+        lastLoadMoreNotLoadedCount = state.notLoadedCount
         val savedListState = feedBinding.itemsList.layoutManager?.onSaveInstanceState()
-        reloadContent()
-        // Restore scroll position after a short delay (reload happens async)
-        feedBinding.itemsList.postDelayed({
-            savedListState?.let {
-                feedBinding.itemsList.layoutManager?.onRestoreInstanceState(it)
+        hideNewItemsLoaded(false)
+        activity?.startService(
+            Intent(requireContext(), FeedLoadService::class.java).apply {
+                putExtra(FeedLoadService.EXTRA_GROUP_ID, groupId)
             }
-        }, 500)
+        )
+        listState = savedListState
     }
 
     companion object {

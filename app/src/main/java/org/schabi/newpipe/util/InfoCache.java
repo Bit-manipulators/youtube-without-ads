@@ -77,7 +77,6 @@ public final class InfoCache {
 
     private static final String PREF_NAME = "newpipe_info_cache";
     private static final String PREF_KEY_PREFIX = "cached_info_";
-    private static final String STREAM_CACHE_KEY_MARKER = ":" + Type.STREAM.ordinal() + ":";
     private static final long STREAM_CACHE_MAX_TTL_MILLIS = TimeUnit.MINUTES.toMillis(15);
     private static final long URL_EXPIRE_SAFETY_MARGIN_MILLIS = TimeUnit.MINUTES.toMillis(2);
 
@@ -97,6 +96,8 @@ public final class InfoCache {
      * once with a valid {@link Context} (e.g. from Application.onCreate
      * or the first Activity) before {@link #putInfo}/{@link #getFromKey}
      * are used.
+     *
+     * @param context application or activity context used to open cache preferences
      */
     public void init(@NonNull final Context context) {
         if (diskPrefs == null) {
@@ -104,6 +105,19 @@ public final class InfoCache {
                     .getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
             diskExecutor.execute(this::loadDiskCacheIntoMemory);
         }
+    }
+
+    private static boolean isStreamCacheKey(@NonNull final String cacheKey) {
+        final int firstColon = cacheKey.indexOf(':');
+        if (firstColon <= 0) {
+            return false;
+        }
+        final int secondColon = cacheKey.indexOf(':', firstColon + 1);
+        if (secondColon <= firstColon + 1) {
+            return false;
+        }
+        final String typePart = cacheKey.substring(firstColon + 1, secondColon);
+        return String.valueOf(Type.STREAM.ordinal()).equals(typePart);
     }
 
     private void loadDiskCacheIntoMemory() {
@@ -122,7 +136,7 @@ public final class InfoCache {
             final String cacheKey = prefKey.substring(PREF_KEY_PREFIX.length());
             // Stream URLs are IP-bound and ephemeral; purge any persisted Type.STREAM entries
             // to avoid HTTP 403 playback errors across restarts or network changes.
-            if (cacheKey.contains(STREAM_CACHE_KEY_MARKER)) {
+            if (isStreamCacheKey(cacheKey)) {
                 cleanupEditor.remove(prefKey);
                 hasCleanup = true;
                 continue;
@@ -340,7 +354,7 @@ public final class InfoCache {
         }
         synchronized (LRU_CACHE) {
             for (final Map.Entry<String, CacheData> entry : LRU_CACHE.snapshot().entrySet()) {
-                if (entry.getKey().contains(STREAM_CACHE_KEY_MARKER)) {
+                if (isStreamCacheKey(entry.getKey())) {
                     LRU_CACHE.remove(entry.getKey());
                 }
             }
@@ -371,7 +385,7 @@ public final class InfoCache {
     private String serialize(@NonNull final CacheData data) {
         try {
             final ByteArrayOutputStream bos = new ByteArrayOutputStream();
-            try (final ObjectOutputStream oos = new ObjectOutputStream(bos)) {
+            try (ObjectOutputStream oos = new ObjectOutputStream(bos)) {
                 oos.writeObject(data);
             }
             return Base64.encodeToString(bos.toByteArray(), Base64.DEFAULT);
@@ -388,7 +402,7 @@ public final class InfoCache {
         try {
             final byte[] bytes = Base64.decode(base64, Base64.DEFAULT);
             final ByteArrayInputStream bis = new ByteArrayInputStream(bytes);
-            try (final ObjectInputStream ois = new ObjectInputStream(bis)) {
+            try (ObjectInputStream ois = new ObjectInputStream(bis)) {
                 //noinspection unchecked
                 return (CacheData) ois.readObject();
             }

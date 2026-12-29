@@ -244,6 +244,10 @@ public final class Player implements PlaybackListener, Listener {
     private static final long[] HTTP_403_RETRY_DELAYS_MILLIS = {500L, 1500L, 3000L};
     private static final long HTTP_403_RETRY_RESET_MS = TimeUnit.SECONDS.toMillis(15);
 
+    private static final int MAX_NETWORK_RETRIES = 3;
+    private static final long[] NETWORK_RETRY_DELAYS_MILLIS = {1000L, 2500L, 5000L};
+    private static final long NETWORK_RETRY_RESET_MS = TimeUnit.SECONDS.toMillis(15);
+
     private boolean isAudioOnly = false;
     private boolean isPrepared = false;
     @Nullable
@@ -252,6 +256,12 @@ public final class Player implements PlaybackListener, Listener {
     private long lastHttp403RetryTimestampMs = 0L;
     @NonNull
     private final SerialDisposable http403RetryDisposable = new SerialDisposable();
+    @Nullable
+    private PlayQueueItem lastNetworkRetriedItem = null;
+    private int networkRetryCount = 0;
+    private long lastNetworkRetryTimestampMs = 0L;
+    @NonNull
+    private final SerialDisposable networkRetryDisposable = new SerialDisposable();
 
     /*//////////////////////////////////////////////////////////////////////////
     // UIs, listeners and disposables
@@ -708,6 +718,7 @@ public final class Player implements PlaybackListener, Listener {
             playQueueManager.dispose();
         }
         http403RetryDisposable.set(null);
+        networkRetryDisposable.set(null);
     }
 
     public void destroy() {
@@ -1614,9 +1625,11 @@ public final class Player implements PlaybackListener, Listener {
             case ERROR_CODE_IO_NETWORK_CONNECTION_FAILED:
             case ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT:
             case ERROR_CODE_UNSPECIFIED:
-                // Reload playback on unexpected errors:
-                setRecovery();
-                reloadPlayQueueManager();
+                // Bounded retry with backoff so transient timeouts recover without infinite loops
+                // or error notification spam (fixes #24).
+                if (tryRecoverFromNetworkError(error)) {
+                    isCatchableException = true;
+                }
                 break;
             default:
                 // API, remote and renderer errors belong here:
@@ -1638,6 +1651,59 @@ public final class Player implements PlaybackListener, Listener {
         lastHttp403RetriedItem = null;
         http403RetryCount = 0;
         lastHttp403RetryTimestampMs = 0L;
+        networkRetryDisposable.set(null);
+        lastNetworkRetriedItem = null;
+        networkRetryCount = 0;
+        lastNetworkRetryTimestampMs = 0L;
+    }
+
+    private boolean tryRecoverFromNetworkError(@NonNull final PlaybackException error) {
+        if (playQueue == null || exoPlayerIsNull()) {
+            return false;
+        }
+        final PlayQueueItem failedItem = playQueue.getItem();
+        if (failedItem == null) {
+            return false;
+        }
+
+        final long now = System.currentTimeMillis();
+        if (failedItem != lastNetworkRetriedItem
+                || now - lastNetworkRetryTimestampMs > NETWORK_RETRY_RESET_MS) {
+            networkRetryCount = 0;
+        }
+        if (networkRetryCount >= MAX_NETWORK_RETRIES) {
+            Log.w(TAG, "Network recovery exhausted (" + MAX_NETWORK_RETRIES
+                    + " retries) for: " + failedItem.getUrl() + " (" + error.getErrorCodeName()
+                    + ")");
+            return false;
+        }
+
+        final int attemptIndex = networkRetryCount;
+        networkRetryCount++;
+        lastNetworkRetriedItem = failedItem;
+        lastNetworkRetryTimestampMs = now;
+
+        final long delayMs = NETWORK_RETRY_DELAYS_MILLIS[
+                Math.min(attemptIndex, NETWORK_RETRY_DELAYS_MILLIS.length - 1)];
+
+        Log.w(TAG, "Network/timeout error (" + error.getErrorCodeName() + ", attempt "
+                + networkRetryCount + "/" + MAX_NETWORK_RETRIES + "), retrying in " + delayMs
+                + "ms: " + failedItem.getUrl());
+
+        if (isPrepared || failedItem.getRecoveryPosition() == PlayQueueItem.RECOVERY_UNSET) {
+            setRecovery();
+        }
+        changeState(STATE_BUFFERING);
+
+        networkRetryDisposable.set(Completable.timer(delayMs, TimeUnit.MILLISECONDS,
+                        AndroidSchedulers.mainThread())
+                .subscribe(() -> {
+                    if (playQueue != null && playQueue.getItem() == failedItem
+                            && !exoPlayerIsNull()) {
+                        reloadPlayQueueManager();
+                    }
+                }));
+        return true;
     }
 
     private boolean tryRecoverFromHttp403(@NonNull final PlaybackException error) {
