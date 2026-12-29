@@ -61,4 +61,46 @@ abstract class StreamHistoryDAO : BasicDAO<StreamHistoryEntity> {
         """
     )
     abstract fun getStatistics(): Flowable<MutableList<StreamStatisticsEntry>>
+
+    @Query(
+        """
+        SELECT * FROM streams
+        INNER JOIN stream_history ON uid = stream_id
+        ORDER BY access_date DESC
+        LIMIT :limit
+        """
+    )
+    abstract fun getRecentHistory(limit: Int): Flowable<MutableList<StreamHistoryEntry>>
+
+    @Query(
+        """
+        SELECT s.url FROM streams s
+        INNER JOIN stream_history h ON s.uid = h.stream_id
+        GROUP BY s.url
+        ORDER BY MAX(h.access_date) DESC
+        LIMIT :limit
+        """
+    )
+    abstract fun getRecentWatchedUrls(limit: Int): Flowable<MutableList<String>>
+
+    @RewriteQueriesToDropUnusedColumns
+    @Query(
+        """
+        SELECT * FROM streams
+
+        INNER JOIN (
+            SELECT stream_id, MAX(access_date) AS latestAccess, SUM(repeat_count) AS watchCount
+            FROM stream_history
+            GROUP BY stream_id
+        )
+        ON uid = stream_id
+
+        LEFT JOIN (SELECT stream_id AS stream_id_alias, progress_time FROM stream_state )
+        ON uid = stream_id_alias
+
+        ORDER BY latestAccess DESC
+        LIMIT :limit
+        """
+    )
+    abstract fun getRecentStatistics(limit: Int): Flowable<MutableList<StreamStatisticsEntry>>
 }

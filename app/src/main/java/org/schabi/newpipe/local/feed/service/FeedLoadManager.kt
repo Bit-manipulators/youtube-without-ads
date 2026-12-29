@@ -17,6 +17,7 @@ import java.time.ZoneOffset
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.runBlocking
+import org.schabi.newpipe.NewPipeDatabase
 import org.schabi.newpipe.R
 import org.schabi.newpipe.database.feed.model.FeedGroupEntity
 import org.schabi.newpipe.database.subscription.NotificationMode
@@ -113,8 +114,9 @@ class FeedLoadManager(private val context: Context) {
                 broadcastProgress()
             }
             .observeOn(Schedulers.io())
-            // Randomize user subscription ordering to attempt to resist fingerprinting
-            .flatMap { Flowable.fromIterable(it.shuffled()) }
+            // Prioritize channels the user watches most while keeping randomized ordering within
+            // each tier to resist fingerprinting and avoid predictable hammering patterns.
+            .flatMap { Flowable.fromIterable(prioritizeSubscriptions(it)) }
             .takeWhile { !cancelSignal.get() }
             .doOnNext { subscriptionEntity ->
                 // throttle YouTube extractions once every BATCH_SIZE to avoid being rate limited
@@ -144,6 +146,60 @@ class FeedLoadManager(private val context: Context) {
 
     fun cancel() {
         cancelSignal.set(true)
+    }
+
+    /**
+     * Places channels the user has recently watched into an earlier tier so favorite channels
+     * refresh first, while shuffling within each tier to preserve rate-limit randomization.
+     */
+    private fun prioritizeSubscriptions(
+        subscriptions: List<SubscriptionEntity>
+    ): List<SubscriptionEntity> {
+        if (subscriptions.size <= 1) {
+            return subscriptions
+        }
+
+        return try {
+            val stats = NewPipeDatabase.getInstance(context)
+                .streamHistoryDAO()
+                .getRecentStatistics(100)
+                .firstElement()
+                .onErrorReturnItem(mutableListOf())
+                .blockingGet()
+                .orEmpty()
+
+            val channelWeights = HashMap<String, Long>()
+            for (entry in stats) {
+                val uploader = entry.streamEntity.uploader
+                    .trim()
+                    .lowercase()
+                if (uploader.isNotEmpty()) {
+                    channelWeights[uploader] =
+                        (channelWeights[uploader] ?: 0L) + entry.watchCount.coerceAtLeast(1L)
+                }
+            }
+
+            if (channelWeights.isEmpty()) {
+                return subscriptions.shuffled()
+            }
+
+            val watched = ArrayList<SubscriptionEntity>()
+            val others = ArrayList<SubscriptionEntity>()
+            for (sub in subscriptions) {
+                val key = sub.name.orEmpty().trim().lowercase()
+                if (key.isNotEmpty() && channelWeights.containsKey(key)) {
+                    watched.add(sub)
+                } else {
+                    others.add(sub)
+                }
+            }
+
+            watched.shuffle()
+            others.shuffle()
+            watched + others
+        } catch (_: Exception) {
+            subscriptions.shuffled()
+        }
     }
 
     private fun broadcastProgress() {

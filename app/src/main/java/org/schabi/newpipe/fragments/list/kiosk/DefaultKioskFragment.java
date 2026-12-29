@@ -56,7 +56,10 @@ public class DefaultKioskFragment extends KioskFragment {
         if (result.getRelatedItems() != null) {
             for (final StreamInfoItem item : result.getRelatedItems()) {
                 if (item != null && item.getUrl() != null) {
-                    seenUrls.add(item.getUrl());
+                    final String cleanUrl = item.getUrl().trim();
+                    if (!cleanUrl.isEmpty()) {
+                        seenUrls.add(cleanUrl);
+                    }
                 }
             }
         }
@@ -69,8 +72,33 @@ public class DefaultKioskFragment extends KioskFragment {
 
     @Override
     public Single<ListExtractor.InfoItemsPage<StreamInfoItem>> loadMoreItemsLogic() {
-        if (currentNextPage != null && currentNextPage.getId() != null && !currentNextPage.getId().startsWith("home_feed_page_")) {
+        if (currentNextPage != null && currentNextPage.getId() != null
+                && !currentNextPage.getId().startsWith("home_feed_page_")) {
             return ExtractorHelper.getMoreKioskItems(serviceId, url, currentNextPage)
+                    .map(page -> {
+                        final List<StreamInfoItem> ranked = SuggestionEngine.rankAndDiversify(
+                                page.getItems(),
+                                SuggestionEngine.SourceType.TRENDING,
+                                seenUrls,
+                                null,
+                                2,
+                                0.1);
+                        for (final StreamInfoItem item : ranked) {
+                            if (item != null && item.getUrl() != null) {
+                                final String cleanUrl = item.getUrl().trim();
+                                if (!cleanUrl.isEmpty()) {
+                                    seenUrls.add(cleanUrl);
+                                }
+                            }
+                        }
+                        final Page nextPage = Page.isValid(page.getNextPage())
+                                ? page.getNextPage()
+                                : new Page("home_feed_page_" + pageCounter++);
+                        return new ListExtractor.InfoItemsPage<>(
+                                ranked,
+                                nextPage,
+                                page.getErrors());
+                    })
                     .onErrorResumeNext(throwable -> fetchMoreHomeFeedItems());
         }
         return fetchMoreHomeFeedItems();
@@ -91,9 +119,18 @@ public class DefaultKioskFragment extends KioskFragment {
                     return ExtractorHelper.getKioskInfo(serviceId, url, false)
                             .map(kioskInfo -> {
                                 final List<StreamInfoItem> fallbackItems = new ArrayList<>();
-                                if (kioskInfo.getRelatedItems() != null) {
-                                    for (final StreamInfoItem it : SuggestionEngine.filterLiveStreams(kioskInfo.getRelatedItems())) {
-                                        if (it != null && it.getUrl() != null && seenUrls.add(it.getUrl())) {
+                                final List<StreamInfoItem> ranked =
+                                        SuggestionEngine.rankAndDiversify(
+                                                kioskInfo.getRelatedItems(),
+                                                SuggestionEngine.SourceType.TRENDING,
+                                                seenUrls,
+                                                null,
+                                                2,
+                                                0.1);
+                                for (final StreamInfoItem it : ranked) {
+                                    if (it != null && it.getUrl() != null) {
+                                        final String cleanUrl = it.getUrl().trim();
+                                        if (!cleanUrl.isEmpty() && seenUrls.add(cleanUrl)) {
                                             fallbackItems.add(it);
                                         }
                                     }
