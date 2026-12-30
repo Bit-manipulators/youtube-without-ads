@@ -5,6 +5,8 @@
 
 package org.schabi.newpipe.util;
 
+import android.content.Context;
+import android.content.SharedPreferences;
 import android.util.Log;
 
 import androidx.annotation.NonNull;
@@ -13,7 +15,9 @@ import androidx.annotation.Nullable;
 import org.schabi.newpipe.App;
 import org.schabi.newpipe.NewPipeDatabase;
 import org.schabi.newpipe.database.AppDatabase;
+import org.schabi.newpipe.database.feed.model.FeedGroupEntity;
 import org.schabi.newpipe.database.stream.StreamStatisticsEntry;
+import org.schabi.newpipe.database.stream.StreamWithState;
 import org.schabi.newpipe.database.stream.model.StreamEntity;
 import org.schabi.newpipe.database.subscription.SubscriptionEntity;
 import org.schabi.newpipe.extractor.InfoItem;
@@ -26,6 +30,11 @@ import org.schabi.newpipe.extractor.stream.StreamInfo;
 import org.schabi.newpipe.extractor.stream.StreamInfoItem;
 import org.schabi.newpipe.extractor.stream.StreamType;
 
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.ObjectInputStream;
+import java.io.ObjectOutputStream;
 import java.time.Duration;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
@@ -42,6 +51,8 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 
@@ -53,36 +64,51 @@ import io.reactivex.rxjava3.schedulers.Schedulers;
  *
  * <p>Combines multiple candidate sources per service:
  * <ul>
+ *     <li>Actual unwatched videos synced from subscribed channels (local Room DB)</li>
  *     <li>Related videos from recently watched streams</li>
- *     <li>Weighted search topics from engagement-scored watch history, search history,
- *     and subscriptions with round-robin rotation and continuation pagination</li>
+ *     <li>Parallel weighted search topics with clean first-page continuation pagination</li>
  *     <li>Curated discovery topics for variety</li>
  *     <li>Non-live trending kiosk items (fetched in parallel on home load)</li>
  * </ul>
  *
- * <p>Results are deduplicated, filtered for live streams and recently watched videos,
- * ranked with lightweight local signals, diversified per channel, and interleaved.
+ * <p>Applies channel affinity & keyword-overlap scoring, near-duplicate title suppression,
+ * persistent user feedback ("Not interested" / "Don't recommend channel"), channel diversity
+ * caps, watched-video filtering, and a cold-start disk snapshot fallback.
  */
 public final class SuggestionEngine {
     private static final String TAG = "SuggestionEngine";
 
+    private static final String FEED_PREFS_NAME = "feed_engine_prefs";
+    private static final String KEY_BLOCKED_URLS = "blocked_urls";
+    private static final String KEY_BLOCKED_CHANNELS = "blocked_channels";
+    private static final int MAX_BLOCKED_URLS = 500;
+    private static final int MAX_BLOCKED_CHANNELS = 200;
+
     private static final int MAX_BUFFER_SIZE = 120;
     private static final int MAX_TOPIC_PAGES = 100;
-    private static final int MAX_SEARCH_ATTEMPTS = 5;
+    private static final int MAX_PARALLEL_ROUNDS = 2;
     private static final int MAX_ITEMS_PER_CHANNEL = 2;
+    private static final int MAX_DISK_HOME_ITEMS = 30;
     private static final int DEFAULT_HISTORY_STAT_LIMIT = 40;
     private static final int DEFAULT_SEARCH_HISTORY_LIMIT = 20;
     private static final int DEFAULT_WATCHED_URL_LIMIT = 250;
+    private static final int DEFAULT_LOCAL_SUB_FEED_LIMIT = 30;
     private static final int MIN_BATCH_TARGET = 8;
     private static final long PROFILE_CACHE_TTL_MS = 5 * 60 * 1000L;
     private static final long REQUEST_TIMEOUT_SECONDS = 8L;
+    private static final double NEAR_DUP_JACCARD_THRESHOLD = 0.72;
 
     private static final String[] QUERY_MODIFIERS = {
-        "", "new", "best", "latest", "top", "documentary", "explained", "highlights"
+        "new", "best", "latest", "top", "documentary", "explained", "highlights"
     };
 
     private static final ConcurrentHashMap<Integer, ServiceFeedState> SERVICE_STATES =
             new ConcurrentHashMap<>();
+    private static final ExecutorService DISK_EXECUTOR = Executors.newSingleThreadExecutor();
+    private static final Object FEEDBACK_LOCK = new Object();
+    private static boolean feedbackLoaded = false;
+    private static final Set<String> BLOCKED_URLS = new LinkedHashSet<>();
+    private static final Set<String> BLOCKED_CHANNELS = new LinkedHashSet<>();
 
     /**
      * Curated discovery topics to keep the feed fresh and avoid echo chambers.
@@ -123,8 +149,8 @@ public final class SuggestionEngine {
      */
     public enum SourceType {
         RELATED(1.4),
+        SUBSCRIPTION(1.3),
         HISTORY(1.2),
-        SUBSCRIPTION(1.15),
         DISCOVERY(0.9),
         TRENDING(0.85);
 
@@ -154,27 +180,40 @@ public final class SuggestionEngine {
     private static final class ScoredItem {
         final StreamInfoItem item;
         final double score;
+        final Set<String> titleTokens;
 
-        ScoredItem(final StreamInfoItem item, final double score) {
+        ScoredItem(final StreamInfoItem item,
+                   final double score,
+                   final Set<String> titleTokens) {
             this.item = item;
             this.score = score;
+            this.titleTokens = titleTokens;
         }
     }
 
     private static final class InterestProfile {
         final List<WeightedTopic> historyTopics;
         final List<WeightedTopic> subscriptionTopics;
+        final List<StreamInfoItem> localSubFeedItems;
         final List<String> seedStreamUrls;
         final Set<String> watchedUrls;
+        final Map<String, Double> channelAffinity;
+        final Set<String> interestKeywords;
 
         InterestProfile(final List<WeightedTopic> historyTopics,
                         final List<WeightedTopic> subscriptionTopics,
+                        final List<StreamInfoItem> localSubFeedItems,
                         final List<String> seedStreamUrls,
-                        final Set<String> watchedUrls) {
+                        final Set<String> watchedUrls,
+                        final Map<String, Double> channelAffinity,
+                        final Set<String> interestKeywords) {
             this.historyTopics = historyTopics;
             this.subscriptionTopics = subscriptionTopics;
+            this.localSubFeedItems = localSubFeedItems;
             this.seedStreamUrls = seedStreamUrls;
             this.watchedUrls = watchedUrls;
+            this.channelAffinity = channelAffinity;
+            this.interestKeywords = interestKeywords;
         }
 
         static InterestProfile empty() {
@@ -182,6 +221,9 @@ public final class SuggestionEngine {
                     Collections.emptyList(),
                     Collections.emptyList(),
                     Collections.emptyList(),
+                    Collections.emptyList(),
+                    Collections.emptySet(),
+                    Collections.emptyMap(),
                     Collections.emptySet());
         }
     }
@@ -190,6 +232,7 @@ public final class SuggestionEngine {
         final Object lock = new Object();
         final LinkedHashMap<String, StreamInfoItem> buffer = new LinkedHashMap<>();
         final Set<String> usedTopics = new HashSet<>();
+        final Set<String> exhaustedTopics = new HashSet<>();
         final Map<String, Page> topicNextPages = new HashMap<>();
         final Set<String> usedSeedStreamUrls = new HashSet<>();
         final Set<String> failedSeedUrls = new HashSet<>();
@@ -200,12 +243,13 @@ public final class SuggestionEngine {
 
         void resetForRefresh() {
             synchronized (lock) {
+                buffer.clear();
                 cachedProfile = null;
                 cachedProfileTimestampMs = 0L;
                 usedSeedStreamUrls.clear();
                 failedSeedUrls.clear();
-                // Keep topicNextPages so repeated refreshes advance to fresh pages
-                // rather than repeating page 1 of every topic.
+                exhaustedTopics.clear();
+                // Keep topicNextPages so repeated refreshes advance to fresh continuation pages.
             }
         }
     }
@@ -217,8 +261,151 @@ public final class SuggestionEngine {
     private SuggestionEngine() {
     }
 
+    /*//////////////////////////////////////////////////////////////////////////
+    // User Feedback ("Not interested" / "Don't recommend channel")
+    //////////////////////////////////////////////////////////////////////////*/
+
+    private static void ensureFeedbackLoaded() {
+        synchronized (FEEDBACK_LOCK) {
+            if (feedbackLoaded) {
+                return;
+            }
+            feedbackLoaded = true;
+            try {
+                final App app = App.getInstance();
+                if (app == null) {
+                    return;
+                }
+                final SharedPreferences prefs =
+                        app.getSharedPreferences(FEED_PREFS_NAME, Context.MODE_PRIVATE);
+                final Set<String> urls = prefs.getStringSet(KEY_BLOCKED_URLS, null);
+                if (urls != null) {
+                    BLOCKED_URLS.addAll(urls);
+                }
+                final Set<String> channels = prefs.getStringSet(KEY_BLOCKED_CHANNELS, null);
+                if (channels != null) {
+                    BLOCKED_CHANNELS.addAll(channels);
+                }
+            } catch (final Exception e) {
+                safeLogWarn("Could not load feed feedback prefs", e);
+            }
+        }
+    }
+
+    private static void persistFeedbackLocked() {
+        try {
+            final App app = App.getInstance();
+            if (app == null) {
+                return;
+            }
+            final Set<String> urlsCopy = new HashSet<>(BLOCKED_URLS);
+            final Set<String> channelsCopy = new HashSet<>(BLOCKED_CHANNELS);
+            app.getSharedPreferences(FEED_PREFS_NAME, Context.MODE_PRIVATE)
+                    .edit()
+                    .putStringSet(KEY_BLOCKED_URLS, urlsCopy)
+                    .putStringSet(KEY_BLOCKED_CHANNELS, channelsCopy)
+                    .apply();
+        } catch (final Exception e) {
+            safeLogWarn("Could not persist feed feedback prefs", e);
+        }
+    }
+
+    private static void trimSet(final Set<String> set, final int maxSize) {
+        final Iterator<String> it = set.iterator();
+        while (set.size() > maxSize && it.hasNext()) {
+            it.next();
+            it.remove();
+        }
+    }
+
     /**
-     * Resets cached interest profile and seed rotation for a service (e.g. on pull-to-refresh).
+     * Permanently hides a video URL from Home/recommendation feeds.
+     *
+     * @param url video URL
+     */
+    public static void markNotInterested(@Nullable final String url) {
+        if (isBlank(url)) {
+            return;
+        }
+        final String clean = normalizeUrl(url);
+        ensureFeedbackLoaded();
+        synchronized (FEEDBACK_LOCK) {
+            BLOCKED_URLS.add(clean);
+            trimSet(BLOCKED_URLS, MAX_BLOCKED_URLS);
+            persistFeedbackLocked();
+        }
+        for (final ServiceFeedState state : SERVICE_STATES.values()) {
+            synchronized (state.lock) {
+                state.buffer.remove(clean);
+            }
+        }
+    }
+
+    /**
+     * Permanently suppresses recommendations from a channel.
+     *
+     * @param item stream item belonging to the channel to block
+     */
+    public static void blockChannel(@Nullable final StreamInfoItem item) {
+        if (item == null) {
+            return;
+        }
+        final String key = getChannelKey(item);
+        if (key.isEmpty()) {
+            return;
+        }
+        ensureFeedbackLoaded();
+        synchronized (FEEDBACK_LOCK) {
+            BLOCKED_CHANNELS.add(key);
+            trimSet(BLOCKED_CHANNELS, MAX_BLOCKED_CHANNELS);
+            persistFeedbackLocked();
+        }
+        for (final ServiceFeedState state : SERVICE_STATES.values()) {
+            synchronized (state.lock) {
+                state.buffer.entrySet().removeIf(
+                        e -> key.equals(getChannelKey(e.getValue())));
+            }
+        }
+    }
+
+    public static Set<String> getBlockedUrlsSnapshot() {
+        ensureFeedbackLoaded();
+        synchronized (FEEDBACK_LOCK) {
+            return BLOCKED_URLS.isEmpty() ? Collections.emptySet() : new HashSet<>(BLOCKED_URLS);
+        }
+    }
+
+    public static Set<String> getBlockedChannelsSnapshot() {
+        ensureFeedbackLoaded();
+        synchronized (FEEDBACK_LOCK) {
+            return BLOCKED_CHANNELS.isEmpty()
+                    ? Collections.emptySet() : new HashSet<>(BLOCKED_CHANNELS);
+        }
+    }
+
+    public static void clearFeedback() {
+        ensureFeedbackLoaded();
+        synchronized (FEEDBACK_LOCK) {
+            BLOCKED_URLS.clear();
+            BLOCKED_CHANNELS.clear();
+            persistFeedbackLocked();
+        }
+    }
+
+    /**
+     * Checks whether a stream matches the user's blocked channel key.
+     *
+     * @param item candidate stream
+     * @param channelKey normalized channel key from {@link #getChannelKey(StreamInfoItem)}
+     * @return true if both match
+     */
+    public static boolean isSameChannel(@Nullable final StreamInfoItem item,
+                                        @Nullable final String channelKey) {
+        return item != null && !isBlank(channelKey) && channelKey.equals(getChannelKey(item));
+    }
+
+    /**
+     * Resets cached interest profile, buffer, and seed rotation for a service.
      *
      * @param serviceId streaming service identifier
      */
@@ -245,11 +432,89 @@ public final class SuggestionEngine {
         }
     }
 
+    /*//////////////////////////////////////////////////////////////////////////
+    // Cold-Start Disk Snapshot
+    //////////////////////////////////////////////////////////////////////////*/
+
+    @Nullable
+    private static File getDiskCacheFile(final int serviceId) {
+        try {
+            final App app = App.getInstance();
+            if (app == null || app.getCacheDir() == null) {
+                return null;
+            }
+            return new File(app.getCacheDir(), "home_feed_cache_" + serviceId + ".ser");
+        } catch (final Exception ignored) {
+            return null;
+        }
+    }
+
+    private static void saveHomeSnapshotToDisk(final int serviceId,
+                                               final List<StreamInfoItem> items) {
+        if (items == null || items.isEmpty()) {
+            return;
+        }
+        final int count = Math.min(MAX_DISK_HOME_ITEMS, items.size());
+        final ArrayList<StreamInfoItem> snapshot = new ArrayList<>(items.subList(0, count));
+        DISK_EXECUTOR.execute(() -> {
+            final File file = getDiskCacheFile(serviceId);
+            if (file == null) {
+                return;
+            }
+            try (ObjectOutputStream oos = new ObjectOutputStream(new FileOutputStream(file))) {
+                oos.writeObject(snapshot);
+            } catch (final Exception e) {
+                safeLogWarn("Could not persist home feed snapshot", e);
+                // Remove corrupt/partial file.
+                try {
+                    file.delete();
+                } catch (final Exception ignored) {
+                }
+            }
+        });
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<StreamInfoItem> loadHomeSnapshotFromDisk(final int serviceId) {
+        final File file = getDiskCacheFile(serviceId);
+        if (file == null || !file.exists()) {
+            return Collections.emptyList();
+        }
+        try (ObjectInputStream ois = new ObjectInputStream(new FileInputStream(file))) {
+            final Object obj = ois.readObject();
+            if (obj instanceof List) {
+                final List<StreamInfoItem> loaded = (List<StreamInfoItem>) obj;
+                final Set<String> blockedUrls = getBlockedUrlsSnapshot();
+                final Set<String> blockedChannels = getBlockedChannelsSnapshot();
+                final List<StreamInfoItem> clean = new ArrayList<>(loaded.size());
+                for (final StreamInfoItem item : loaded) {
+                    if (item == null || isBlank(item.getUrl()) || isLiveStreamItem(item)) {
+                        continue;
+                    }
+                    if (blockedUrls.contains(normalizeUrl(item.getUrl()))
+                            || blockedChannels.contains(getChannelKey(item))) {
+                        continue;
+                    }
+                    clean.add(item);
+                }
+                return clean;
+            }
+        } catch (final Exception e) {
+            safeLogWarn("Could not read home feed snapshot", e);
+            try {
+                file.delete();
+            } catch (final Exception ignored) {
+            }
+        }
+        return Collections.emptyList();
+    }
+
+    /*//////////////////////////////////////////////////////////////////////////
+    // Filtering & Keyword Extraction
+    //////////////////////////////////////////////////////////////////////////*/
+
     /**
      * Determines whether a given StreamInfoItem is a live stream or ended live stream.
-     *
-     * <p>Prefers {@link StreamType} metadata over text heuristics, avoids dropping normal
-     * videos with unknown duration ({@code -1}), and matches only unambiguous live markers.
      *
      * @param item the item to check
      * @return true if the item is a live stream
@@ -269,8 +534,6 @@ public final class SuggestionEngine {
                 }
             }
 
-            // Duration 0 typically indicates an active/unstarted live stream or invalid clip.
-            // Unknown duration (-1) is allowed because some extractors omit duration on VODs.
             if (item.getDuration() == 0L) {
                 return true;
             }
@@ -318,8 +581,6 @@ public final class SuggestionEngine {
 
     /**
      * Extracts a compact, Unicode-safe search query of 2–3 meaningful keywords from a video title.
-     * Preserves non-ASCII scripts (Devanagari, Japanese, Arabic, etc.) while removing stop words,
-     * punctuation, and pure numbers.
      *
      * @param title raw video title
      * @return compact topic query, or empty string if no meaningful keywords remain
@@ -330,16 +591,12 @@ public final class SuggestionEngine {
             return "";
         }
 
-        // Split on anything that is not a Unicode letter, combining mark, or digit.
         final String[] tokens = title.split("[^\\p{L}\\p{M}\\p{N}]+");
         final List<String> keywords = new ArrayList<>(3);
         final Set<String> seenLower = new HashSet<>();
 
         for (final String raw : tokens) {
-            if (raw.length() < 3) {
-                continue;
-            }
-            if (raw.matches("\\p{N}+")) {
+            if (raw.length() < 3 || raw.matches("\\p{N}+")) {
                 continue;
             }
             final String lower = raw.toLowerCase(Locale.ROOT);
@@ -355,19 +612,47 @@ public final class SuggestionEngine {
         if (keywords.isEmpty()) {
             return "";
         }
-        final StringBuilder sb = new StringBuilder();
-        for (int i = 0; i < keywords.size(); i++) {
-            if (i > 0) {
-                sb.append(' ');
-            }
-            sb.append(keywords.get(i));
-        }
-        return sb.toString();
+        return String.join(" ", keywords);
     }
 
-    /**
-     * Loads and caches the user's interest profile for {@code serviceId} using bounded SQL queries.
-     */
+    private static Set<String> tokenizeTitle(@Nullable final String title) {
+        if (isBlank(title)) {
+            return Collections.emptySet();
+        }
+        final String[] tokens = title.split("[^\\p{L}\\p{M}\\p{N}]+");
+        final Set<String> result = new HashSet<>();
+        for (final String raw : tokens) {
+            if (raw.length() < 3 || raw.matches("\\p{N}+")) {
+                continue;
+            }
+            final String lower = raw.toLowerCase(Locale.ROOT);
+            if (!STOP_WORDS.contains(lower)) {
+                result.add(lower);
+            }
+        }
+        return result;
+    }
+
+    private static double jaccardSimilarity(final Set<String> a, final Set<String> b) {
+        if (a.size() < 3 || b.size() < 3) {
+            return 0.0;
+        }
+        int intersection = 0;
+        final Set<String> smaller = a.size() <= b.size() ? a : b;
+        final Set<String> larger = a.size() <= b.size() ? b : a;
+        for (final String token : smaller) {
+            if (larger.contains(token)) {
+                intersection++;
+            }
+        }
+        final int union = a.size() + b.size() - intersection;
+        return union <= 0 ? 0.0 : ((double) intersection) / union;
+    }
+
+    /*//////////////////////////////////////////////////////////////////////////
+    // Local Interest Profile (with Real Subscription Feed DB Integration)
+    //////////////////////////////////////////////////////////////////////////*/
+
     private static InterestProfile getInterestProfile(final int serviceId,
                                                       final ServiceFeedState state) {
         final long now = System.currentTimeMillis();
@@ -389,8 +674,11 @@ public final class SuggestionEngine {
     private static InterestProfile loadInterestProfileFromDb(final int serviceId) {
         final Map<String, WeightedTopic> historyMap = new LinkedHashMap<>();
         final Map<String, WeightedTopic> subMap = new LinkedHashMap<>();
+        final List<StreamInfoItem> localSubItems = new ArrayList<>();
         final List<String> seedUrls = new ArrayList<>();
         final Set<String> watchedUrls = new HashSet<>();
+        final Map<String, Double> channelAffinity = new HashMap<>();
+        final Set<String> interestKeywords = new HashSet<>();
 
         try {
             final App app = App.getInstance();
@@ -399,7 +687,7 @@ public final class SuggestionEngine {
             }
             final AppDatabase db = NewPipeDatabase.getInstance(app);
 
-            // 1. Recent watched URLs for deduplication across sessions (bounded).
+            // 1. Recent watched URLs for cross-session deduplication (bounded).
             final List<String> recentUrls = db.streamHistoryDAO()
                     .getRecentWatchedUrls(DEFAULT_WATCHED_URL_LIMIT)
                     .firstElement()
@@ -426,6 +714,7 @@ public final class SuggestionEngine {
                         final String clean = s.trim();
                         final double recencyWeight = Math.max(0.6, 2.2 - (i * 0.08));
                         putWeightedTopic(historyMap, clean, recencyWeight, SourceType.HISTORY);
+                        interestKeywords.addAll(tokenizeTitle(clean));
                     }
                 }
             }
@@ -453,7 +742,13 @@ public final class SuggestionEngine {
                         seedUrls.add(streamUrl);
                     }
 
-                    if (!isBlank(stream.getUploader())) {
+                    final String chUrl = normalizeUrl(stream.getUploaderUrl()).toLowerCase(Locale.ROOT);
+                    final String chName = normalizeUrl(stream.getUploader()).toLowerCase(Locale.ROOT);
+                    if (!chUrl.isEmpty()) {
+                        channelAffinity.merge(chUrl, engagement, Double::sum);
+                    }
+                    if (!chName.isEmpty()) {
+                        channelAffinity.merge(chName, engagement, Double::sum);
                         putWeightedTopic(
                                 historyMap,
                                 stream.getUploader().trim(),
@@ -468,11 +763,40 @@ public final class SuggestionEngine {
                                 keywordTopic,
                                 engagement * 0.9,
                                 SourceType.HISTORY);
+                        interestKeywords.addAll(tokenizeTitle(keywordTopic));
                     }
                 }
             }
 
-            // 4. Subscriptions for this service (shuffled sample for breadth).
+            // 4. Actual unwatched videos from local synced subscriptions feed (zero network!).
+            try {
+                final List<StreamWithState> feedRows = db.feedDAO()
+                        .getStreams(FeedGroupEntity.GROUP_ALL_ID, false, true, null)
+                        .onErrorReturnItem(Collections.emptyList())
+                        .blockingGet();
+                if (feedRows != null) {
+                    for (final StreamWithState row : feedRows) {
+                        if (localSubItems.size() >= DEFAULT_LOCAL_SUB_FEED_LIMIT) {
+                            break;
+                        }
+                        if (row == null || row.getStream() == null) {
+                            continue;
+                        }
+                        final StreamEntity s = row.getStream();
+                        if (s.getServiceId() != serviceId) {
+                            continue;
+                        }
+                        final StreamInfoItem item = s.toStreamInfoItem();
+                        if (!isBlank(item.getUrl()) && !isLiveStreamItem(item)) {
+                            localSubItems.add(item);
+                        }
+                    }
+                }
+            } catch (final Exception e) {
+                safeLogWarn("Could not read local subscription feed", e);
+            }
+
+            // 5. Subscription names as fallback discovery topics.
             final List<SubscriptionEntity> subscriptions = db.subscriptionDAO()
                     .listByService(serviceId)
                     .firstElement()
@@ -500,8 +824,11 @@ public final class SuggestionEngine {
         return new InterestProfile(
                 new ArrayList<>(historyMap.values()),
                 new ArrayList<>(subMap.values()),
+                localSubItems,
                 seedUrls,
-                watchedUrls);
+                watchedUrls,
+                channelAffinity,
+                interestKeywords);
     }
 
     private static double computeEngagementScore(final StreamStatisticsEntry entry,
@@ -542,11 +869,6 @@ public final class SuggestionEngine {
         }
     }
 
-    /**
-     * Extracts interest topics from the user's search history and watch history.
-     *
-     * @return list of interest search queries
-     */
     public static List<String> getUserInterestQueries() {
         final InterestProfile profile = loadInterestProfileFromDb(0);
         final List<String> queries = new ArrayList<>();
@@ -556,12 +878,6 @@ public final class SuggestionEngine {
         return queries;
     }
 
-    /**
-     * Retrieves the next suggestion topic, balancing user history interests, subscriptions,
-     * and curated discovery topics while rotating through unused topics.
-     *
-     * @return query string
-     */
     public static String getNextSuggestionTopic() {
         final ServiceFeedState state = stateFor(0);
         final InterestProfile profile = getInterestProfile(0, state);
@@ -672,7 +988,6 @@ public final class SuggestionEngine {
                     return url;
                 }
             }
-            // Retry non-failed seeds from the start; skip seeds already marked failed.
             state.usedSeedStreamUrls.clear();
             for (final String url : profile.seedStreamUrls) {
                 if (!state.failedSeedUrls.contains(url)) {
@@ -722,8 +1037,7 @@ public final class SuggestionEngine {
             idx = state.modifierIndex % QUERY_MODIFIERS.length;
             state.modifierIndex++;
         }
-        final String mod = QUERY_MODIFIERS[idx];
-        return mod.isEmpty() ? baseTopic : (baseTopic + " " + mod);
+        return baseTopic + " " + QUERY_MODIFIERS[idx];
     }
 
     private static Single<List<StreamInfoItem>> fetchRelatedForSeed(final int serviceId,
@@ -746,8 +1060,6 @@ public final class SuggestionEngine {
                                                                        final ServiceFeedState state,
                                                                        final String topic,
                                                                        final String query) {
-        // Use "all" instead of "videos" because NewPipeExtractor's videos filter can return
-        // empty/double-encoded sp= results; extractPlayableVideos filters to VOD streams.
         return ExtractorHelper.searchFor(serviceId, query,
                         Collections.singletonList("all"), "")
                 .timeout(REQUEST_TIMEOUT_SECONDS, TimeUnit.SECONDS)
@@ -772,8 +1084,10 @@ public final class SuggestionEngine {
                                                                   final String topic) {
         final String key = topic.toLowerCase(Locale.ROOT);
         final Page savedNextPage;
+        final boolean isExhausted;
         synchronized (state.lock) {
             savedNextPage = state.topicNextPages.get(key);
+            isExhausted = state.exhaustedTopics.contains(key);
         }
 
         if (Page.isValid(savedNextPage)) {
@@ -785,14 +1099,20 @@ public final class SuggestionEngine {
                             savedNextPage)
                     .timeout(REQUEST_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                     .flatMap((final ListExtractor.InfoItemsPage<InfoItem> page) -> {
-                        updateTopicNextPage(
-                                state,
-                                topic,
-                                page != null ? page.getNextPage() : null);
+                        final Page next = page != null ? page.getNextPage() : null;
+                        updateTopicNextPage(state, topic, next);
+                        if (!Page.isValid(next)) {
+                            synchronized (state.lock) {
+                                state.exhaustedTopics.add(key);
+                            }
+                        }
                         final List<StreamInfoItem> videos =
                                 extractPlayableVideos(page != null ? page.getItems() : null);
                         if (!videos.isEmpty()) {
                             return Single.just(videos);
+                        }
+                        synchronized (state.lock) {
+                            state.exhaustedTopics.add(key);
                         }
                         return fetchFirstPageForTopic(
                                 serviceId, state, topic, nextVariedQuery(state, topic));
@@ -800,21 +1120,22 @@ public final class SuggestionEngine {
                     .onErrorResumeNext(throwable -> {
                         safeLogWarn("Continuation failed for topic: " + topic, throwable);
                         updateTopicNextPage(state, topic, null);
+                        synchronized (state.lock) {
+                            state.exhaustedTopics.add(key);
+                        }
                         return fetchFirstPageForTopic(
                                 serviceId, state, topic, nextVariedQuery(state, topic));
                     })
                     .onErrorReturnItem(Collections.emptyList());
         }
+
+        // Always fetch the clean base query first so its continuation token is saved.
+        if (!isExhausted) {
+            return fetchFirstPageForTopic(serviceId, state, topic, topic);
+        }
         return fetchFirstPageForTopic(serviceId, state, topic, nextVariedQuery(state, topic));
     }
 
-    /**
-     * Searches YouTube for videos matching the given query and removes live streams.
-     *
-     * @param serviceId service identifier
-     * @param query search query
-     * @return single containing non-live stream items
-     */
     public static Single<List<StreamInfoItem>> fetchVideosForQuery(final int serviceId,
                                                                    final String query) {
         return ExtractorHelper.searchFor(serviceId, query,
@@ -829,18 +1150,12 @@ public final class SuggestionEngine {
                 .onErrorReturnItem(Collections.emptyList());
     }
 
+    /*//////////////////////////////////////////////////////////////////////////
+    // Ranking, Near-Duplicate Suppression, Diversity & Interleaving
+    //////////////////////////////////////////////////////////////////////////*/
+
     /**
-     * Scores, deduplicates, filters watched/live videos, and enforces per-channel diversity.
-     *
-     * <p>Never mutates {@code seenUrls}; callers control when returned URLs are committed.
-     *
-     * @param candidates raw candidate items
-     * @param sourceType origin source used for ranking weight
-     * @param seenUrls already displayed URLs to exclude (may be null)
-     * @param watchedUrls recently watched URLs to exclude (may be null)
-     * @param maxPerChannel maximum items from the same channel in the primary pass
-     * @param jitterSeed optional random jitter multiplier (0.0 for deterministic tests)
-     * @return ordered, deduplicated, diversified list of stream items
+     * Backward-compatible ranking helper used by callers and unit tests.
      */
     @NonNull
     public static List<StreamInfoItem> rankAndDiversify(
@@ -850,6 +1165,35 @@ public final class SuggestionEngine {
             @Nullable final Set<String> watchedUrls,
             final int maxPerChannel,
             final double jitterSeed) {
+        return rankAndDiversify(
+                candidates,
+                sourceType,
+                seenUrls,
+                watchedUrls,
+                maxPerChannel,
+                jitterSeed,
+                Collections.emptyMap(),
+                Collections.emptySet(),
+                Collections.emptySet(),
+                Collections.emptySet());
+    }
+
+    /**
+     * Scores, filters live/blocked/watched videos, suppresses near-duplicate titles, and enforces
+     * per-channel diversity. Never mutates {@code seenUrls}.
+     */
+    @NonNull
+    public static List<StreamInfoItem> rankAndDiversify(
+            @Nullable final List<StreamInfoItem> candidates,
+            @NonNull final SourceType sourceType,
+            @Nullable final Set<String> seenUrls,
+            @Nullable final Set<String> watchedUrls,
+            final int maxPerChannel,
+            final double jitterSeed,
+            @Nullable final Map<String, Double> channelAffinity,
+            @Nullable final Set<String> interestKeywords,
+            @Nullable final Set<String> blockedUrls,
+            @Nullable final Set<String> blockedChannels) {
         if (candidates == null || candidates.isEmpty()) {
             return Collections.emptyList();
         }
@@ -870,16 +1214,27 @@ public final class SuggestionEngine {
             if (seenUrls != null && seenUrls.contains(url)) {
                 continue;
             }
+            if (blockedUrls != null && blockedUrls.contains(url)) {
+                continue;
+            }
+            final String channelKey = getChannelKey(item);
+            if (blockedChannels != null && !channelKey.isEmpty()
+                    && blockedChannels.contains(channelKey)) {
+                continue;
+            }
 
             final double jitter = jitterSeed > 0.0
                     ? ThreadLocalRandom.current().nextDouble(jitterSeed)
                     : 0.0;
-            final double score = scoreItem(item, sourceType, now) + jitter;
+            final Set<String> titleTokens = tokenizeTitle(item.getName());
+            final double score = scoreItem(
+                    item, sourceType, now, channelAffinity, interestKeywords, titleTokens)
+                    + jitter;
 
             if (watchedUrls != null && watchedUrls.contains(url)) {
-                watchedFallback.add(new ScoredItem(item, score * 0.6));
+                watchedFallback.add(new ScoredItem(item, score * 0.6, titleTokens));
             } else {
-                strict.add(new ScoredItem(item, score));
+                strict.add(new ScoredItem(item, score, titleTokens));
             }
         }
 
@@ -889,14 +1244,22 @@ public final class SuggestionEngine {
         final int cap = Math.max(1, maxPerChannel);
         final Map<String, Integer> channelCounts = new HashMap<>();
         final List<StreamInfoItem> primary = new ArrayList<>(pool.size());
+        final List<Set<String>> acceptedTitleTokens = new ArrayList<>(pool.size());
         final List<StreamInfoItem> overflow = new ArrayList<>();
 
         for (final ScoredItem scored : pool) {
             final String channelKey = getChannelKey(scored.item);
             final int count = channelCounts.getOrDefault(channelKey, 0);
-            if (channelKey.isEmpty() || count < cap) {
+            final boolean overChannelCap = !channelKey.isEmpty() && count >= cap;
+            final boolean isNearDuplicate = isNearDuplicateTitle(
+                    scored.titleTokens, acceptedTitleTokens);
+
+            if (!overChannelCap && !isNearDuplicate) {
                 channelCounts.put(channelKey, count + 1);
                 primary.add(scored.item);
+                if (!scored.titleTokens.isEmpty()) {
+                    acceptedTitleTokens.add(scored.titleTokens);
+                }
             } else {
                 overflow.add(scored.item);
             }
@@ -906,10 +1269,56 @@ public final class SuggestionEngine {
         return primary;
     }
 
+    private static boolean isNearDuplicateTitle(final Set<String> tokens,
+                                                final List<Set<String>> accepted) {
+        if (tokens.size() < 3) {
+            return false;
+        }
+        for (final Set<String> existing : accepted) {
+            if (jaccardSimilarity(tokens, existing) >= NEAR_DUP_JACCARD_THRESHOLD) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private static double scoreItem(final StreamInfoItem item,
                                     final SourceType sourceType,
-                                    final OffsetDateTime now) {
+                                    final OffsetDateTime now,
+                                    @Nullable final Map<String, Double> channelAffinity,
+                                    @Nullable final Set<String> interestKeywords,
+                                    final Set<String> titleTokens) {
         double score = sourceType.getWeight();
+
+        // Channel affinity boost from watch history.
+        if (channelAffinity != null && !channelAffinity.isEmpty()) {
+            double affinity = 0.0;
+            final String chUrl = normalizeUrl(item.getUploaderUrl()).toLowerCase(Locale.ROOT);
+            final String chName = normalizeUrl(item.getUploaderName()).toLowerCase(Locale.ROOT);
+            if (!chUrl.isEmpty() && channelAffinity.containsKey(chUrl)) {
+                affinity = Math.max(affinity, channelAffinity.get(chUrl));
+            }
+            if (!chName.isEmpty() && channelAffinity.containsKey(chName)) {
+                affinity = Math.max(affinity, channelAffinity.get(chName));
+            }
+            if (affinity > 0.0) {
+                score += Math.min(0.55, Math.log1p(affinity) * 0.25);
+            }
+        }
+
+        // Title keyword overlap boost against user interests.
+        if (interestKeywords != null && !interestKeywords.isEmpty() && !titleTokens.isEmpty()) {
+            int hits = 0;
+            for (final String token : titleTokens) {
+                if (interestKeywords.contains(token)) {
+                    hits++;
+                    if (hits >= 3) {
+                        break;
+                    }
+                }
+            }
+            score += hits * 0.12;
+        }
 
         // Gentle view-count boost (log scale so mega-viral videos don't drown niche creators).
         final long views = item.getViewCount();
@@ -931,7 +1340,10 @@ public final class SuggestionEngine {
             }
         }
 
-        // Mild preference for standard-length videos over ultra-short clips (<15s).
+        // Mild preference for standard-length VODs over ultra-short spam/Shorts.
+        if (safeIsShortForm(item)) {
+            score -= 0.20;
+        }
         final long duration = item.getDuration();
         if (duration > 0 && duration < 15) {
             score -= 0.25;
@@ -942,7 +1354,15 @@ public final class SuggestionEngine {
         return score;
     }
 
-    private static String getChannelKey(final StreamInfoItem item) {
+    private static boolean safeIsShortForm(final StreamInfoItem item) {
+        try {
+            return item.isShortFormContent();
+        } catch (final Exception ignored) {
+            return false;
+        }
+    }
+
+    public static String getChannelKey(@NonNull final StreamInfoItem item) {
         final String uploaderUrl = item.getUploaderUrl();
         if (!isBlank(uploaderUrl)) {
             return uploaderUrl.trim().toLowerCase(Locale.ROOT);
@@ -954,15 +1374,6 @@ public final class SuggestionEngine {
         return "";
     }
 
-    /**
-     * Interleaves primary recommendations and secondary trending items in a steady ratio
-     * while deduplicating by URL.
-     *
-     * @param primary personalized recommendations
-     * @param secondary trending / fallback items
-     * @param primaryPerSecondary number of primary items emitted per secondary item
-     * @return merged deduplicated list
-     */
     @NonNull
     public static List<StreamInfoItem> interleaveFeeds(
             @Nullable final List<StreamInfoItem> primary,
@@ -999,12 +1410,18 @@ public final class SuggestionEngine {
         return merged;
     }
 
+    /*//////////////////////////////////////////////////////////////////////////
+    // Buffer & Parallel Recommendation Pipeline
+    //////////////////////////////////////////////////////////////////////////*/
+
     private static void addUniqueToBuffer(final ServiceFeedState state,
                                           final List<StreamInfoItem> items,
                                           final Set<String> excludedUrls) {
         if (items == null || items.isEmpty()) {
             return;
         }
+        final Set<String> blockedUrls = getBlockedUrlsSnapshot();
+        final Set<String> blockedChannels = getBlockedChannelsSnapshot();
         synchronized (state.lock) {
             for (final StreamInfoItem item : items) {
                 if (state.buffer.size() >= MAX_BUFFER_SIZE) {
@@ -1014,7 +1431,9 @@ public final class SuggestionEngine {
                     continue;
                 }
                 final String url = normalizeUrl(item.getUrl());
-                if (excludedUrls != null && excludedUrls.contains(url)) {
+                if ((excludedUrls != null && excludedUrls.contains(url))
+                        || blockedUrls.contains(url)
+                        || blockedChannels.contains(getChannelKey(item))) {
                     continue;
                 }
                 state.buffer.putIfAbsent(url, item);
@@ -1026,6 +1445,8 @@ public final class SuggestionEngine {
                                                     final Set<String> seenUrls,
                                                     final int limit) {
         final List<StreamInfoItem> drained = new ArrayList<>();
+        final Set<String> blockedUrls = getBlockedUrlsSnapshot();
+        final Set<String> blockedChannels = getBlockedChannelsSnapshot();
         synchronized (state.lock) {
             final Iterator<Map.Entry<String, StreamInfoItem>> it =
                     state.buffer.entrySet().iterator();
@@ -1034,10 +1455,11 @@ public final class SuggestionEngine {
                 it.remove();
                 final String url = entry.getKey();
                 final StreamInfoItem item = entry.getValue();
-                if (item == null || isLiveStreamItem(item)) {
+                if (item == null || isLiveStreamItem(item)
+                        || blockedUrls.contains(url)
+                        || blockedChannels.contains(getChannelKey(item))) {
                     continue;
                 }
-                // Only commit to seenUrls when actually emitted into this batch.
                 if (seenUrls == null || seenUrls.add(url)) {
                     drained.add(item);
                 }
@@ -1046,16 +1468,6 @@ public final class SuggestionEngine {
         return drained;
     }
 
-    /**
-     * Fetches personalized recommendation videos using cached engagement interests,
-     * related-video mining, per-topic pagination, ranking, channel diversity, and a
-     * deduplicated overflow buffer.
-     *
-     * @param serviceId streaming service identifier
-     * @param seenUrls set of already displayed video URLs (or null)
-     * @param limit maximum number of items to return
-     * @return single containing list of stream items
-     */
     public static Single<List<StreamInfoItem>> fetchRecommendations(final int serviceId,
                                                                     @Nullable final Set<String> seenUrls,
                                                                     final int limit) {
@@ -1072,13 +1484,10 @@ public final class SuggestionEngine {
             @SuppressWarnings("unchecked")
             final List<StreamInfoItem> initial = (List<StreamInfoItem>) bundle[0];
             final InterestProfile profile = (InterestProfile) bundle[1];
+            final Set<String> blockedUrls = getBlockedUrlsSnapshot();
+            final Set<String> blockedChannels = getBlockedChannelsSnapshot();
             final int targetMin = Math.min(limit, MIN_BATCH_TARGET);
 
-            if (initial.size() >= targetMin) {
-                return Single.just(initial);
-            }
-
-            final Set<String> attemptedTopics = new HashSet<>();
             final List<StreamInfoItem> accumulated = new ArrayList<>(initial);
             final Set<String> reservedUrls = new HashSet<>();
             for (final StreamInfoItem item : accumulated) {
@@ -1087,7 +1496,29 @@ public final class SuggestionEngine {
                 }
             }
 
-            // Try 1 related-video seed first (fast if cached, highest personalization quality).
+            // 1. Seed immediately with local unwatched subscription feed items (zero network!).
+            if (!profile.localSubFeedItems.isEmpty() && accumulated.size() < targetMin) {
+                final Set<String> exclude = mergeExcluded(seenUrls, reservedUrls);
+                final List<StreamInfoItem> rankedSubs = rankAndDiversify(
+                        profile.localSubFeedItems,
+                        SourceType.SUBSCRIPTION,
+                        exclude,
+                        profile.watchedUrls,
+                        MAX_ITEMS_PER_CHANNEL,
+                        0.15,
+                        profile.channelAffinity,
+                        profile.interestKeywords,
+                        blockedUrls,
+                        blockedChannels);
+                commitBatchAndBuffer(
+                        state, rankedSubs, seenUrls, reservedUrls, accumulated, limit);
+            }
+
+            if (accumulated.size() >= targetMin) {
+                return Single.just(accumulated);
+            }
+
+            // 2. Try 1 related-video seed (fast if cached, highest personalization quality).
             final String seedUrl = pickNextSeedUrl(state, profile);
             final Single<List<StreamInfoItem>> afterRelated;
             if (seedUrl != null) {
@@ -1100,7 +1531,11 @@ public final class SuggestionEngine {
                                     exclude,
                                     profile.watchedUrls,
                                     MAX_ITEMS_PER_CHANNEL,
-                                    0.18);
+                                    0.18,
+                                    profile.channelAffinity,
+                                    profile.interestKeywords,
+                                    blockedUrls,
+                                    blockedChannels);
                             commitBatchAndBuffer(
                                     state, ranked, seenUrls, reservedUrls, accumulated, limit);
                             return accumulated;
@@ -1109,15 +1544,18 @@ public final class SuggestionEngine {
                 afterRelated = Single.just(accumulated);
             }
 
-            return afterRelated.flatMap(items -> fetchMoreTopicsRecursive(
+            final Set<String> attemptedTopics = new HashSet<>();
+            return afterRelated.flatMap(items -> fetchTopicsParallelRounds(
                     serviceId,
                     state,
                     profile,
+                    blockedUrls,
+                    blockedChannels,
                     seenUrls,
                     reservedUrls,
                     limit,
                     targetMin,
-                    MAX_SEARCH_ATTEMPTS,
+                    MAX_PARALLEL_ROUNDS,
                     attemptedTopics,
                     items));
         }).onErrorReturn(throwable -> {
@@ -1126,51 +1564,82 @@ public final class SuggestionEngine {
         });
     }
 
-    private static Single<List<StreamInfoItem>> fetchMoreTopicsRecursive(
+    private static Single<List<StreamInfoItem>> fetchTopicsParallelRounds(
             final int serviceId,
             final ServiceFeedState state,
             final InterestProfile profile,
+            final Set<String> blockedUrls,
+            final Set<String> blockedChannels,
             @Nullable final Set<String> seenUrls,
             final Set<String> reservedUrls,
             final int limit,
             final int targetMin,
-            final int attemptsRemaining,
+            final int roundsRemaining,
             final Set<String> attemptedTopics,
             final List<StreamInfoItem> accumulated) {
-        if (attemptsRemaining <= 0 || accumulated.size() >= targetMin) {
+        if (roundsRemaining <= 0 || accumulated.size() >= targetMin) {
             return Single.just(accumulated);
         }
 
         return Single.fromCallable(() -> {
-            final WeightedTopic topic = pickNextTopic(state, profile, attemptedTopics);
-            attemptedTopics.add(topic.query.toLowerCase(Locale.ROOT));
-            return topic;
-        }).flatMap(topic -> fetchPageForTopic(serviceId, state, topic.query)
-                .onErrorReturnItem(Collections.emptyList())
-                .flatMap(candidates -> {
-                    final Set<String> exclude = mergeExcluded(seenUrls, reservedUrls);
-                    final List<StreamInfoItem> ranked = rankAndDiversify(
-                            candidates,
-                            topic.sourceType,
-                            exclude,
-                            profile.watchedUrls,
-                            MAX_ITEMS_PER_CHANNEL,
-                            0.2);
-                    commitBatchAndBuffer(
-                            state, ranked, seenUrls, reservedUrls, accumulated, limit);
+            final WeightedTopic t1 = pickNextTopic(state, profile, attemptedTopics);
+            attemptedTopics.add(t1.query.toLowerCase(Locale.ROOT));
+            final WeightedTopic t2 = pickNextTopic(state, profile, attemptedTopics);
+            attemptedTopics.add(t2.query.toLowerCase(Locale.ROOT));
+            return new WeightedTopic[]{t1, t2};
+        }).flatMap(topics -> {
+            final WeightedTopic t1 = topics[0];
+            final WeightedTopic t2 = topics[1];
 
-                    return fetchMoreTopicsRecursive(
-                            serviceId,
-                            state,
-                            profile,
-                            seenUrls,
-                            reservedUrls,
-                            limit,
-                            targetMin,
-                            attemptsRemaining - 1,
-                            attemptedTopics,
-                            accumulated);
-                }));
+            final Single<List<StreamInfoItem>> s1 = fetchPageForTopic(serviceId, state, t1.query)
+                    .subscribeOn(Schedulers.io())
+                    .onErrorReturnItem(Collections.emptyList());
+            final Single<List<StreamInfoItem>> s2 = fetchPageForTopic(serviceId, state, t2.query)
+                    .subscribeOn(Schedulers.io())
+                    .onErrorReturnItem(Collections.emptyList());
+
+            return Single.zip(s1, s2, (list1, list2) -> {
+                final Set<String> exclude = mergeExcluded(seenUrls, reservedUrls);
+                final List<StreamInfoItem> ranked1 = rankAndDiversify(
+                        list1,
+                        t1.sourceType,
+                        exclude,
+                        profile.watchedUrls,
+                        MAX_ITEMS_PER_CHANNEL,
+                        0.2,
+                        profile.channelAffinity,
+                        profile.interestKeywords,
+                        blockedUrls,
+                        blockedChannels);
+                final List<StreamInfoItem> ranked2 = rankAndDiversify(
+                        list2,
+                        t2.sourceType,
+                        exclude,
+                        profile.watchedUrls,
+                        MAX_ITEMS_PER_CHANNEL,
+                        0.2,
+                        profile.channelAffinity,
+                        profile.interestKeywords,
+                        blockedUrls,
+                        blockedChannels);
+                final List<StreamInfoItem> merged = interleaveFeeds(ranked1, ranked2, 1);
+                commitBatchAndBuffer(
+                        state, merged, seenUrls, reservedUrls, accumulated, limit);
+                return accumulated;
+            }).flatMap(items -> fetchTopicsParallelRounds(
+                    serviceId,
+                    state,
+                    profile,
+                    blockedUrls,
+                    blockedChannels,
+                    seenUrls,
+                    reservedUrls,
+                    limit,
+                    targetMin,
+                    roundsRemaining - 1,
+                    attemptedTopics,
+                    items));
+        });
     }
 
     private static Set<String> mergeExcluded(@Nullable final Set<String> seenUrls,
@@ -1204,7 +1673,6 @@ public final class SuggestionEngine {
                     accumulated.add(item);
                 }
             } else {
-                // Intentionally NOT added to seenUrls yet so it can be served on the next scroll.
                 overflow.add(item);
             }
         }
@@ -1214,28 +1682,11 @@ public final class SuggestionEngine {
         }
     }
 
-    /**
-     * Fetches random non-live videos from YouTube.
-     *
-     * @param serviceId streaming service identifier
-     * @param limit maximum number of random videos to retrieve
-     * @return single containing list of random video items
-     */
     public static Single<List<StreamInfoItem>> fetchRandomVideos(final int serviceId,
                                                                  final int limit) {
         return fetchRecommendations(serviceId, null, limit);
     }
 
-    /**
-     * Loads the Home Feed by fetching trending kiosk items and personalized recommendations
-     * in parallel, ranking and interleaving both streams, strictly deduplicating URLs, and
-     * caching the last non-empty result as a resilient fallback.
-     *
-     * @param serviceId service identifier
-     * @param url kiosk URL
-     * @param forceReload force cache reload
-     * @return single containing transformed KioskInfo
-     */
     public static Single<KioskInfo> loadHomeFeed(final int serviceId,
                                                  final String url,
                                                  final boolean forceReload) {
@@ -1255,17 +1706,23 @@ public final class SuggestionEngine {
 
         return Single.zip(kioskSingle, recommendationsSingle, (kioskInfo, recs) -> {
             final InterestProfile profile = getInterestProfile(serviceId, state);
+            final Set<String> blockedUrls = getBlockedUrlsSnapshot();
+            final Set<String> blockedChannels = getBlockedChannelsSnapshot();
+
             final List<StreamInfoItem> cleanTrending = rankAndDiversify(
                     kioskInfo.getRelatedItems(),
                     SourceType.TRENDING,
                     null,
                     profile.watchedUrls,
                     MAX_ITEMS_PER_CHANNEL,
-                    0.1);
+                    0.1,
+                    profile.channelAffinity,
+                    profile.interestKeywords,
+                    blockedUrls,
+                    blockedChannels);
 
             final List<StreamInfoItem> finalFeed = interleaveFeeds(recs, cleanTrending, 3);
 
-            // Track emitted URLs so overflow trending items never duplicate finalFeed.
             final Set<String> emittedUrls = new LinkedHashSet<>();
             for (final StreamInfoItem item : finalFeed) {
                 if (item != null && !isBlank(item.getUrl())) {
@@ -1291,10 +1748,16 @@ public final class SuggestionEngine {
                         return kioskInfo;
                     }
                 }
+                final List<StreamInfoItem> diskItems = loadHomeSnapshotFromDisk(serviceId);
+                if (!diskItems.isEmpty()) {
+                    kioskInfo.setRelatedItems(diskItems);
+                    return kioskInfo;
+                }
             } else {
                 synchronized (state.lock) {
                     state.lastHomeItems = new ArrayList<>(finalFeed);
                 }
+                saveHomeSnapshotToDisk(serviceId, finalFeed);
             }
 
             kioskInfo.setRelatedItems(finalFeed);

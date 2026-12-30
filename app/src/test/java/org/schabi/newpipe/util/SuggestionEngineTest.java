@@ -142,4 +142,118 @@ public class SuggestionEngineTest {
         assertEquals("https://yt/s2", merged.get(3).getUrl());
         assertEquals("https://yt/p4", merged.get(4).getUrl());
     }
+
+    @Test
+    public void rankAndDiversify_excludesBlockedUrlsAndChannels() {
+        final StreamInfoItem keep = makeVideo(
+                "https://yt/keep", "Space Launch", "NASA", 600, 10_000, StreamType.VIDEO_STREAM);
+        final StreamInfoItem blockedUrl = makeVideo(
+                "https://yt/hide", "Hidden Video", "Other", 600, 900_000, StreamType.VIDEO_STREAM);
+        final StreamInfoItem blockedCh = makeVideo(
+                "https://yt/spam", "Spam Video", "Spammer", 600, 900_000, StreamType.VIDEO_STREAM);
+
+        final Set<String> blockedUrls =
+                new HashSet<>(Collections.singletonList("https://yt/hide"));
+        final Set<String> blockedChannels =
+                new HashSet<>(Collections.singletonList("https://youtube.com/@spammer"));
+
+        final List<StreamInfoItem> ranked = SuggestionEngine.rankAndDiversify(
+                Arrays.asList(keep, blockedUrl, blockedCh),
+                SuggestionEngine.SourceType.TRENDING,
+                null,
+                null,
+                2,
+                0.0,
+                Collections.emptyMap(),
+                Collections.emptySet(),
+                blockedUrls,
+                blockedChannels);
+
+        assertEquals(1, ranked.size());
+        assertEquals("https://yt/keep", ranked.get(0).getUrl());
+    }
+
+    @Test
+    public void rankAndDiversify_pushesNearDuplicateTitlesToOverflow() {
+        final StreamInfoItem dup1 = makeVideo(
+                "https://yt/d1",
+                "SpaceX Starship Launch Mission Orbit",
+                "ChannelA",
+                600,
+                100_000,
+                StreamType.VIDEO_STREAM);
+        final StreamInfoItem dup2 = makeVideo(
+                "https://yt/d2",
+                "SpaceX Starship Launch Mission Orbit Full",
+                "ChannelB",
+                600,
+                95_000,
+                StreamType.VIDEO_STREAM);
+        final StreamInfoItem distinct = makeVideo(
+                "https://yt/u1",
+                "Deep Ocean Exploration Submarine",
+                "ChannelC",
+                600,
+                10_000,
+                StreamType.VIDEO_STREAM);
+
+        final List<StreamInfoItem> ranked = SuggestionEngine.rankAndDiversify(
+                Arrays.asList(dup1, dup2, distinct),
+                SuggestionEngine.SourceType.DISCOVERY,
+                null,
+                null,
+                2,
+                0.0,
+                Collections.emptyMap(),
+                Collections.emptySet(),
+                Collections.emptySet(),
+                Collections.emptySet());
+
+        assertEquals(3, ranked.size());
+        assertEquals("https://yt/d1", ranked.get(0).getUrl());
+        assertEquals("https://yt/u1", ranked.get(1).getUrl());
+        assertEquals("https://yt/d2", ranked.get(2).getUrl());
+    }
+
+    @Test
+    public void rankAndDiversify_boostsChannelAffinityAndInterestKeywords() {
+        final StreamInfoItem plain = makeVideo(
+                "https://yt/plain",
+                "Random Gardening Tips",
+                "Unknown",
+                600,
+                10_000,
+                StreamType.VIDEO_STREAM);
+        final StreamInfoItem keywordMatch = makeVideo(
+                "https://yt/kw",
+                "Quantum Physics Fusion Breakthrough",
+                "ScienceDaily",
+                600,
+                10_000,
+                StreamType.VIDEO_STREAM);
+        final StreamInfoItem affinityMatch = makeVideo(
+                "https://yt/aff",
+                "Evening Update Digest",
+                "FavoriteCreator",
+                600,
+                10_000,
+                StreamType.VIDEO_STREAM);
+
+        final List<StreamInfoItem> ranked = SuggestionEngine.rankAndDiversify(
+                Arrays.asList(plain, keywordMatch, affinityMatch),
+                SuggestionEngine.SourceType.DISCOVERY,
+                null,
+                null,
+                2,
+                0.0,
+                Collections.singletonMap("https://youtube.com/@favoritecreator", 5.0),
+                new HashSet<>(Arrays.asList("quantum", "physics", "fusion")),
+                Collections.emptySet(),
+                Collections.emptySet());
+
+        assertEquals(3, ranked.size());
+        assertEquals("https://yt/aff", ranked.get(0).getUrl());
+        assertEquals("https://yt/kw", ranked.get(1).getUrl());
+        assertEquals("https://yt/plain", ranked.get(2).getUrl());
+    }
 }

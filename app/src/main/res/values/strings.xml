@@ -927,4 +927,8 @@
     <string name="about_creator_summary">Amit Padhan (@amitpadhan525)\nhttps://github.com/amitpadhan525</string>
     <string name="about_github_title">Source Code &amp; Issues</string>
     <string name="back">Back</string>
+    <string name="not_interested">Not interested</string>
+    <string name="dont_recommend_channel">Don\'t recommend channel</string>
+    <string name="not_interested_toast">Hidden from Home feed</string>
+    <string name="dont_recommend_channel_toast">Won\'t recommend %1$s</string>
 </resources>

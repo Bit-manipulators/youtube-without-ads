@@ -2,9 +2,11 @@ package org.schabi.newpipe.fragments.list.kiosk;
 
 import android.content.Context;
 import android.os.Bundle;
+import android.widget.Toast;
 
 import androidx.annotation.NonNull;
 
+import org.schabi.newpipe.R;
 import org.schabi.newpipe.error.ErrorInfo;
 import org.schabi.newpipe.error.UserAction;
 import org.schabi.newpipe.extractor.InfoItem;
@@ -15,6 +17,8 @@ import org.schabi.newpipe.extractor.exceptions.ExtractionException;
 import org.schabi.newpipe.extractor.kiosk.KioskInfo;
 import org.schabi.newpipe.extractor.kiosk.KioskList;
 import org.schabi.newpipe.extractor.stream.StreamInfoItem;
+import org.schabi.newpipe.info_list.dialog.InfoItemDialog;
+import org.schabi.newpipe.info_list.dialog.StreamDialogDefaultEntry;
 import org.schabi.newpipe.util.ExtractorHelper;
 import org.schabi.newpipe.util.KioskTranslator;
 import org.schabi.newpipe.util.Localization;
@@ -25,6 +29,7 @@ import org.schabi.newpipe.util.SuggestionEngine;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Set;
 
@@ -116,7 +121,11 @@ public class DefaultKioskFragment extends KioskFragment {
                                 seenUrls,
                                 null,
                                 2,
-                                0.1);
+                                0.1,
+                                Collections.emptyMap(),
+                                Collections.emptySet(),
+                                SuggestionEngine.getBlockedUrlsSnapshot(),
+                                SuggestionEngine.getBlockedChannelsSnapshot());
                         if (ranked.isEmpty()) {
                             return fetchMoreHomeFeedItems();
                         }
@@ -177,7 +186,11 @@ public class DefaultKioskFragment extends KioskFragment {
                                     seenUrls,
                                     null,
                                     2,
-                                    0.1);
+                                    0.1,
+                                    Collections.emptyMap(),
+                                    Collections.emptySet(),
+                                    SuggestionEngine.getBlockedUrlsSnapshot(),
+                                    SuggestionEngine.getBlockedChannelsSnapshot());
                     for (final StreamInfoItem it : ranked) {
                         if (it != null && it.getUrl() != null) {
                             final String cleanUrl = it.getUrl().trim();
@@ -217,6 +230,93 @@ public class DefaultKioskFragment extends KioskFragment {
                     loadMoreItems();
                 }
             }, EMPTY_RETRY_DELAY_MS);
+        }
+    }
+
+    @Override
+    protected void showInfoItemDialog(final StreamInfoItem item) {
+        try {
+            final InfoItemDialog.Builder builder = new InfoItemDialog.Builder(
+                    getActivity(), getContext(), this, item);
+
+            builder.addEntry(StreamDialogDefaultEntry.NOT_INTERESTED)
+                    .setAction(StreamDialogDefaultEntry.NOT_INTERESTED, (fragment, infoItem) -> {
+                        final String cleanUrl = infoItem.getUrl() == null
+                                ? "" : infoItem.getUrl().trim();
+                        SuggestionEngine.markNotInterested(cleanUrl);
+                        if (!cleanUrl.isEmpty()) {
+                            seenUrls.add(cleanUrl);
+                            removeItemsMatchingUrl(cleanUrl);
+                        }
+                        final Context ctx = getContext();
+                        if (ctx != null) {
+                            Toast.makeText(ctx, R.string.not_interested_toast,
+                                    Toast.LENGTH_SHORT).show();
+                        }
+                    });
+
+            final String channelKey = SuggestionEngine.getChannelKey(item);
+            if (!channelKey.isEmpty()) {
+                builder.addEntry(StreamDialogDefaultEntry.DONT_RECOMMEND_CHANNEL)
+                        .setAction(StreamDialogDefaultEntry.DONT_RECOMMEND_CHANNEL,
+                                (fragment, infoItem) -> {
+                                    SuggestionEngine.blockChannel(infoItem);
+                                    removeItemsMatchingChannel(channelKey);
+                                    final Context ctx = getContext();
+                                    if (ctx != null) {
+                                        final String uploader = infoItem.getUploaderName() != null
+                                                ? infoItem.getUploaderName() : channelKey;
+                                        Toast.makeText(ctx,
+                                                getString(R.string.dont_recommend_channel_toast,
+                                                        uploader),
+                                                Toast.LENGTH_SHORT).show();
+                                    }
+                                });
+            }
+
+            builder.create().show();
+        } catch (final IllegalArgumentException e) {
+            InfoItemDialog.Builder.reportErrorDuringInitialization(e, item);
+        }
+    }
+
+    private void removeItemsMatchingUrl(@NonNull final String cleanUrl) {
+        if (infoListAdapter == null) {
+            return;
+        }
+        boolean removed = false;
+        final Iterator<InfoItem> it = infoListAdapter.getItemsList().iterator();
+        while (it.hasNext()) {
+            final InfoItem entry = it.next();
+            if (entry != null && entry.getUrl() != null
+                    && cleanUrl.equals(entry.getUrl().trim())) {
+                it.remove();
+                removed = true;
+            }
+        }
+        if (removed) {
+            infoListAdapter.notifyDataSetChanged();
+            savePageSnapshot();
+        }
+    }
+
+    private void removeItemsMatchingChannel(@NonNull final String channelKey) {
+        if (infoListAdapter == null) {
+            return;
+        }
+        boolean removed = false;
+        final Iterator<InfoItem> it = infoListAdapter.getItemsList().iterator();
+        while (it.hasNext()) {
+            final InfoItem entry = it.next();
+            if (entry instanceof StreamInfoItem
+                    && SuggestionEngine.isSameChannel((StreamInfoItem) entry, channelKey)) {
+                it.remove();
+                removed = true;
+            }
+        }
+        if (removed) {
+            infoListAdapter.notifyDataSetChanged();
+            savePageSnapshot();
         }
     }
 
