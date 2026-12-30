@@ -114,12 +114,11 @@
 ---
 
 <a id="whats-new"></a>
-## 🚀 What's New in v5.0
+## 🚀 What's New in v5.1
 
-- **Brand-New AdFreeYT Identity & Icon:** Completely replaced the old icon across the entire app (adaptive launcher icon, monochrome themed icon, legacy mipmaps, splash screen, notifications, update icon, TV banner, and toolbar/about logo) with the new **Pure Ribbon Play** mark.
-- **Upgraded Home & Feed Engine:** Multi-source recommendations combining related videos from watch history, engagement-weighted interests, subscriptions, and discovery topics with continuation pagination, channel diversity caps, watched-video filtering, Unicode-safe keyword extraction, parallel home loading, and `3:1` interleaving with trending.
-- **Endless Scrolling & Faster Queries:** Bounded `StreamHistoryDAO` SQL queries with a 5-minute interest cache, fixed buffer deduplication/overflow bugs, thread-safe home deduplication, and smarter cooldown retries in the subscription feed.
-- **Top-to-Bottom Image Loading:** Sequential FIFO Coil 3 loading ensures thumbnails and avatars appear cleanly from top to bottom.
+- **New Shield Play App Icon:** Completely replaced the app icon with the new **Shield Play** design—a crimson shield with a rounded white play button on deep obsidian black—across adaptive launcher icons, Android 13+ monochrome themed icons, legacy mipmaps, notifications, update icon, splash screen, TV banner, and toolbar/about logo.
+- **Home Screen Endless Scrolling Fixes:** Switched feed search to the reliable `"all"` filter (avoiding `videos` double-encoding empty results), added **8s per-request timeouts** and failed-seed skipping, raised topic search attempts with rotating query modifiers, added fresh kiosk fallback when continuations return empty, and added bounded bottom-scroll retries so the home feed doesn't stall.
+- **Upgraded Home & Feed Engine:** Multi-source recommendations combining related videos from watch history, engagement-weighted interests, subscriptions, and discovery topics with channel diversity caps, watched-video filtering, Unicode-safe keyword extraction, parallel home loading, and `3:1` interleaving with trending.
 
 See all previous releases on the [Releases page](https://github.com/Bit-manipulators/youtube-without-ads/releases).
 
