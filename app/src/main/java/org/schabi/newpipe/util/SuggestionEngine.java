@@ -43,6 +43,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.TimeUnit;
 
 import io.reactivex.rxjava3.core.Single;
 import io.reactivex.rxjava3.schedulers.Schedulers;
@@ -67,13 +68,18 @@ public final class SuggestionEngine {
 
     private static final int MAX_BUFFER_SIZE = 120;
     private static final int MAX_TOPIC_PAGES = 100;
-    private static final int MAX_SEARCH_ATTEMPTS = 3;
+    private static final int MAX_SEARCH_ATTEMPTS = 5;
     private static final int MAX_ITEMS_PER_CHANNEL = 2;
     private static final int DEFAULT_HISTORY_STAT_LIMIT = 40;
     private static final int DEFAULT_SEARCH_HISTORY_LIMIT = 20;
     private static final int DEFAULT_WATCHED_URL_LIMIT = 250;
     private static final int MIN_BATCH_TARGET = 8;
     private static final long PROFILE_CACHE_TTL_MS = 5 * 60 * 1000L;
+    private static final long REQUEST_TIMEOUT_SECONDS = 8L;
+
+    private static final String[] QUERY_MODIFIERS = {
+        "", "new", "best", "latest", "top", "documentary", "explained", "highlights"
+    };
 
     private static final ConcurrentHashMap<Integer, ServiceFeedState> SERVICE_STATES =
             new ConcurrentHashMap<>();
@@ -186,6 +192,8 @@ public final class SuggestionEngine {
         final Set<String> usedTopics = new HashSet<>();
         final Map<String, Page> topicNextPages = new HashMap<>();
         final Set<String> usedSeedStreamUrls = new HashSet<>();
+        final Set<String> failedSeedUrls = new HashSet<>();
+        int modifierIndex = 0;
         List<StreamInfoItem> lastHomeItems = Collections.emptyList();
         InterestProfile cachedProfile = null;
         long cachedProfileTimestampMs = 0L;
@@ -195,6 +203,7 @@ public final class SuggestionEngine {
                 cachedProfile = null;
                 cachedProfileTimestampMs = 0L;
                 usedSeedStreamUrls.clear();
+                failedSeedUrls.clear();
                 // Keep topicNextPages so repeated refreshes advance to fresh pages
                 // rather than repeating page 1 of every topic.
             }
@@ -657,15 +666,21 @@ public final class SuggestionEngine {
         }
         synchronized (state.lock) {
             for (final String url : profile.seedStreamUrls) {
-                if (!state.usedSeedStreamUrls.contains(url)) {
+                if (!state.usedSeedStreamUrls.contains(url)
+                        && !state.failedSeedUrls.contains(url)) {
                     state.usedSeedStreamUrls.add(url);
                     return url;
                 }
             }
+            // Retry non-failed seeds from the start; skip seeds already marked failed.
             state.usedSeedStreamUrls.clear();
-            final String first = profile.seedStreamUrls.get(0);
-            state.usedSeedStreamUrls.add(first);
-            return first;
+            for (final String url : profile.seedStreamUrls) {
+                if (!state.failedSeedUrls.contains(url)) {
+                    state.usedSeedStreamUrls.add(url);
+                    return url;
+                }
+            }
+            return null;
         }
     }
 
@@ -701,28 +716,55 @@ public final class SuggestionEngine {
         }
     }
 
+    private static String nextVariedQuery(final ServiceFeedState state, final String baseTopic) {
+        final int idx;
+        synchronized (state.lock) {
+            idx = state.modifierIndex % QUERY_MODIFIERS.length;
+            state.modifierIndex++;
+        }
+        final String mod = QUERY_MODIFIERS[idx];
+        return mod.isEmpty() ? baseTopic : (baseTopic + " " + mod);
+    }
+
     private static Single<List<StreamInfoItem>> fetchRelatedForSeed(final int serviceId,
+                                                                    final ServiceFeedState state,
                                                                     final String seedUrl) {
         return ExtractorHelper.getStreamInfo(serviceId, seedUrl, false)
+                .timeout(REQUEST_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                 .map((final StreamInfo info) ->
                         extractPlayableVideos(info != null ? info.getRelatedItems() : null))
-                .onErrorReturnItem(Collections.emptyList());
+                .onErrorReturn(throwable -> {
+                    synchronized (state.lock) {
+                        state.failedSeedUrls.add(seedUrl);
+                    }
+                    safeLogWarn("Related seed fetch failed for " + seedUrl, throwable);
+                    return Collections.emptyList();
+                });
     }
 
     private static Single<List<StreamInfoItem>> fetchFirstPageForTopic(final int serviceId,
                                                                        final ServiceFeedState state,
-                                                                       final String topic) {
-        return ExtractorHelper.searchFor(serviceId, topic,
-                        Collections.singletonList("videos"), "")
+                                                                       final String topic,
+                                                                       final String query) {
+        // Use "all" instead of "videos" because NewPipeExtractor's videos filter can return
+        // empty/double-encoded sp= results; extractPlayableVideos filters to VOD streams.
+        return ExtractorHelper.searchFor(serviceId, query,
+                        Collections.singletonList("all"), "")
+                .timeout(REQUEST_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                 .map((final SearchInfo searchInfo) -> {
-                    updateTopicNextPage(
-                            state,
-                            topic,
-                            searchInfo != null ? searchInfo.getNextPage() : null);
+                    if (topic.equals(query)) {
+                        updateTopicNextPage(
+                                state,
+                                topic,
+                                searchInfo != null ? searchInfo.getNextPage() : null);
+                    }
                     return extractPlayableVideos(
                             searchInfo != null ? searchInfo.getRelatedItems() : null);
                 })
-                .onErrorReturnItem(Collections.emptyList());
+                .onErrorReturn(throwable -> {
+                    safeLogWarn("Search failed for query: " + query, throwable);
+                    return Collections.emptyList();
+                });
     }
 
     private static Single<List<StreamInfoItem>> fetchPageForTopic(final int serviceId,
@@ -738,23 +780,32 @@ public final class SuggestionEngine {
             return ExtractorHelper.getMoreSearchItems(
                             serviceId,
                             topic,
-                            Collections.singletonList("videos"),
+                            Collections.singletonList("all"),
                             "",
                             savedNextPage)
-                    .map((final ListExtractor.InfoItemsPage<InfoItem> page) -> {
+                    .timeout(REQUEST_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                    .flatMap((final ListExtractor.InfoItemsPage<InfoItem> page) -> {
                         updateTopicNextPage(
                                 state,
                                 topic,
                                 page != null ? page.getNextPage() : null);
-                        return extractPlayableVideos(page != null ? page.getItems() : null);
+                        final List<StreamInfoItem> videos =
+                                extractPlayableVideos(page != null ? page.getItems() : null);
+                        if (!videos.isEmpty()) {
+                            return Single.just(videos);
+                        }
+                        return fetchFirstPageForTopic(
+                                serviceId, state, topic, nextVariedQuery(state, topic));
                     })
                     .onErrorResumeNext(throwable -> {
+                        safeLogWarn("Continuation failed for topic: " + topic, throwable);
                         updateTopicNextPage(state, topic, null);
-                        return fetchFirstPageForTopic(serviceId, state, topic);
+                        return fetchFirstPageForTopic(
+                                serviceId, state, topic, nextVariedQuery(state, topic));
                     })
                     .onErrorReturnItem(Collections.emptyList());
         }
-        return fetchFirstPageForTopic(serviceId, state, topic);
+        return fetchFirstPageForTopic(serviceId, state, topic, nextVariedQuery(state, topic));
     }
 
     /**
@@ -767,7 +818,8 @@ public final class SuggestionEngine {
     public static Single<List<StreamInfoItem>> fetchVideosForQuery(final int serviceId,
                                                                    final String query) {
         return ExtractorHelper.searchFor(serviceId, query,
-                        Collections.singletonList("videos"), "")
+                        Collections.singletonList("all"), "")
+                .timeout(REQUEST_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                 .map(SearchInfo::getRelatedItems)
                 .map(SuggestionEngine::extractPlayableVideos)
                 .map(list -> {
@@ -1039,7 +1091,7 @@ public final class SuggestionEngine {
             final String seedUrl = pickNextSeedUrl(state, profile);
             final Single<List<StreamInfoItem>> afterRelated;
             if (seedUrl != null) {
-                afterRelated = fetchRelatedForSeed(serviceId, seedUrl)
+                afterRelated = fetchRelatedForSeed(serviceId, state, seedUrl)
                         .map(related -> {
                             final Set<String> exclude = mergeExcluded(seenUrls, reservedUrls);
                             final List<StreamInfoItem> ranked = rankAndDiversify(

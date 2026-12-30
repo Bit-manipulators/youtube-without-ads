@@ -30,7 +30,11 @@ import io.reactivex.rxjava3.core.Single;
 
 public class DefaultKioskFragment extends KioskFragment {
 
+    private static final int MAX_CONSECUTIVE_EMPTY_LOADS = 3;
+    private static final long EMPTY_RETRY_DELAY_MS = 1200L;
+
     private int pageCounter = 1;
+    private int consecutiveEmptyLoads = 0;
     private final Set<String> seenUrls = Collections.synchronizedSet(new HashSet<>());
 
     @Override
@@ -40,6 +44,7 @@ public class DefaultKioskFragment extends KioskFragment {
             contentCountry = Localization.getPreferredContentCountry(ctx);
         }
         pageCounter = 1;
+        consecutiveEmptyLoads = 0;
         return SuggestionEngine.loadHomeFeed(serviceId, url, forceReload)
                 .onErrorResumeNext(throwable -> ExtractorHelper.getKioskInfo(serviceId, url, forceReload))
                 .map(kioskInfo -> {
@@ -52,6 +57,7 @@ public class DefaultKioskFragment extends KioskFragment {
 
     @Override
     public void handleResult(@NonNull final KioskInfo result) {
+        consecutiveEmptyLoads = 0;
         seenUrls.clear();
         if (result.getRelatedItems() != null) {
             for (final StreamInfoItem item : result.getRelatedItems()) {
@@ -75,7 +81,7 @@ public class DefaultKioskFragment extends KioskFragment {
         if (currentNextPage != null && currentNextPage.getId() != null
                 && !currentNextPage.getId().startsWith("home_feed_page_")) {
             return ExtractorHelper.getMoreKioskItems(serviceId, url, currentNextPage)
-                    .map(page -> {
+                    .flatMap(page -> {
                         final List<StreamInfoItem> ranked = SuggestionEngine.rankAndDiversify(
                                 page.getItems(),
                                 SuggestionEngine.SourceType.TRENDING,
@@ -83,6 +89,9 @@ public class DefaultKioskFragment extends KioskFragment {
                                 null,
                                 2,
                                 0.1);
+                        if (ranked.isEmpty()) {
+                            return fetchMoreHomeFeedItems();
+                        }
                         for (final StreamInfoItem item : ranked) {
                             if (item != null && item.getUrl() != null) {
                                 final String cleanUrl = item.getUrl().trim();
@@ -94,10 +103,10 @@ public class DefaultKioskFragment extends KioskFragment {
                         final Page nextPage = Page.isValid(page.getNextPage())
                                 ? page.getNextPage()
                                 : new Page("home_feed_page_" + pageCounter++);
-                        return new ListExtractor.InfoItemsPage<>(
+                        return Single.just(new ListExtractor.InfoItemsPage<>(
                                 ranked,
                                 nextPage,
-                                page.getErrors());
+                                page.getErrors()));
                     })
                     .onErrorResumeNext(throwable -> fetchMoreHomeFeedItems());
         }
@@ -116,37 +125,50 @@ public class DefaultKioskFragment extends KioskFragment {
                                 Collections.emptyList()
                         ));
                     }
-                    return ExtractorHelper.getKioskInfo(serviceId, url, false)
-                            .map(kioskInfo -> {
-                                final List<StreamInfoItem> fallbackItems = new ArrayList<>();
-                                final List<StreamInfoItem> ranked =
-                                        SuggestionEngine.rankAndDiversify(
-                                                kioskInfo.getRelatedItems(),
-                                                SuggestionEngine.SourceType.TRENDING,
-                                                seenUrls,
-                                                null,
-                                                2,
-                                                0.1);
-                                for (final StreamInfoItem it : ranked) {
-                                    if (it != null && it.getUrl() != null) {
-                                        final String cleanUrl = it.getUrl().trim();
-                                        if (!cleanUrl.isEmpty() && seenUrls.add(cleanUrl)) {
-                                            fallbackItems.add(it);
-                                        }
-                                    }
+                    return fetchFreshKioskFallback(false, nextPageNum)
+                            .flatMap(cachedPage -> {
+                                if (cachedPage.getItems() != null
+                                        && !cachedPage.getItems().isEmpty()) {
+                                    return Single.just(cachedPage);
                                 }
-                                return new ListExtractor.InfoItemsPage<>(
-                                        fallbackItems,
-                                        new Page("home_feed_page_" + nextPageNum),
-                                        Collections.emptyList()
-                                );
-                            })
-                            .onErrorReturnItem(new ListExtractor.InfoItemsPage<>(
-                                    Collections.emptyList(),
-                                    new Page("home_feed_page_" + nextPageNum),
-                                    Collections.emptyList()
-                            ));
+                                return fetchFreshKioskFallback(true, nextPageNum);
+                            });
                 });
+    }
+
+    private Single<ListExtractor.InfoItemsPage<StreamInfoItem>> fetchFreshKioskFallback(
+            final boolean forceReload,
+            final int nextPageNum) {
+        return ExtractorHelper.getKioskInfo(serviceId, url, forceReload)
+                .map(kioskInfo -> {
+                    final List<StreamInfoItem> fallbackItems = new ArrayList<>();
+                    final List<StreamInfoItem> ranked =
+                            SuggestionEngine.rankAndDiversify(
+                                    kioskInfo.getRelatedItems(),
+                                    SuggestionEngine.SourceType.TRENDING,
+                                    seenUrls,
+                                    null,
+                                    2,
+                                    0.1);
+                    for (final StreamInfoItem it : ranked) {
+                        if (it != null && it.getUrl() != null) {
+                            final String cleanUrl = it.getUrl().trim();
+                            if (!cleanUrl.isEmpty() && seenUrls.add(cleanUrl)) {
+                                fallbackItems.add(it);
+                            }
+                        }
+                    }
+                    return new ListExtractor.InfoItemsPage<>(
+                            fallbackItems,
+                            new Page("home_feed_page_" + nextPageNum),
+                            Collections.emptyList()
+                    );
+                })
+                .onErrorReturnItem(new ListExtractor.InfoItemsPage<>(
+                        Collections.emptyList(),
+                        new Page("home_feed_page_" + nextPageNum),
+                        Collections.emptyList()
+                ));
     }
 
     @Override
@@ -156,6 +178,17 @@ public class DefaultKioskFragment extends KioskFragment {
             currentNextPage = new Page("home_feed_page_" + pageCounter++);
         }
         showListFooter(true);
+
+        if (result != null && result.getItems() != null && !result.getItems().isEmpty()) {
+            consecutiveEmptyLoads = 0;
+        } else if (consecutiveEmptyLoads < MAX_CONSECUTIVE_EMPTY_LOADS && itemsList != null) {
+            consecutiveEmptyLoads++;
+            itemsList.postDelayed(() -> {
+                if (isAdded() && !isLoading.get() && hasMoreItems()) {
+                    loadMoreItems();
+                }
+            }, EMPTY_RETRY_DELAY_MS);
+        }
     }
 
     @Override
