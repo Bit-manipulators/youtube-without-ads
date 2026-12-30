@@ -114,11 +114,11 @@
 ---
 
 <a id="whats-new"></a>
-## 🚀 What's New in v5.1
+## 🚀 What's New in v5.2
 
-- **New Shield Play App Icon:** Completely replaced the app icon with the new **Shield Play** design—a crimson shield with a rounded white play button on deep obsidian black—across adaptive launcher icons, Android 13+ monochrome themed icons, legacy mipmaps, notifications, update icon, splash screen, TV banner, and toolbar/about logo.
-- **Home Screen Endless Scrolling Fixes:** Switched feed search to the reliable `"all"` filter (avoiding `videos` double-encoding empty results), added **8s per-request timeouts** and failed-seed skipping, raised topic search attempts with rotating query modifiers, added fresh kiosk fallback when continuations return empty, and added bounded bottom-scroll retries so the home feed doesn't stall.
-- **Upgraded Home & Feed Engine:** Multi-source recommendations combining related videos from watch history, engagement-weighted interests, subscriptions, and discovery topics with channel diversity caps, watched-video filtering, Unicode-safe keyword extraction, parallel home loading, and `3:1` interleaving with trending.
+- **Instant Back Navigation & Page Memory Cache:** Going to Search, a Channel, a Playlist, Feed, or another page and pressing Back no longer reloads everything or replaces your list with different videos. `MainFragment` (and up to 4 active pages) stay alive with `hide()`/`show()` and proper lifecycle states, and `openMainFragment()` reuses the existing Home instance.
+- **Full Multi-Page Snapshot Cache (`PageStateCache`):** Added a bounded 24-entry in-memory `LruCache` (30-minute TTL) storing all scrolled items, `currentInfo`, `nextPage`, `seenUrls`, and exact `RecyclerView` scroll position across `BaseListInfoFragment` screens (`DefaultKioskFragment`, `KioskFragment`, `PlaylistFragment`, `ChannelTabFragment` with unique per-tab keys). Pull-to-refresh clears the cache entry cleanly.
+- **Includes Everything from v5.1:** New **Shield Play** app icon across all adaptive/legacy/monochrome/notification/TV assets, plus the home screen endless scrolling fixes (`"all"` search filter, 8s timeouts, failed-seed skipping, rotating query modifiers, fresh kiosk fallback, and bounded empty-load retries).
 
 See all previous releases on the [Releases page](https://github.com/Bit-manipulators/youtube-without-ads/releases).
 
