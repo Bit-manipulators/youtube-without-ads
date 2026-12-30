@@ -13,15 +13,15 @@
 <br/>
 
 <!-- Primary download button (auto-synced by CI) -->
-<a href="https://github.com/Bit-manipulators/youtube-without-ads/releases/latest/download/AdFreeYT_v5.0.apk">
-  <img src="assets/badges/download-apk-button.svg" width="380" alt="Download AdFreeYT v5.0 APK"/>
+<a href="https://github.com/Bit-manipulators/youtube-without-ads/releases/latest/download/AdFreeYT_v5.1.apk">
+  <img src="assets/badges/download-apk-button.svg" width="380" alt="Download AdFreeYT v5.1 APK"/>
 </a>
 
 <br/>
 <br/>
 
 <!-- Store / GitHub badges (auto-synced by CI) -->
-<a href="https://github.com/Bit-manipulators/youtube-without-ads/releases/latest/download/AdFreeYT_v5.0.apk">
+<a href="https://github.com/Bit-manipulators/youtube-without-ads/releases/latest/download/AdFreeYT_v5.1.apk">
   <img src="assets/badges/download-android-apk.svg" height="60" alt="Download Android APK"/>
 </a>
 &nbsp;&nbsp;
@@ -129,8 +129,8 @@ See all previous releases on the [Releases page](https://github.com/Bit-manipula
 
 ### Option 1: Direct Download (Android)
 
-1. Tap the [download button above](https://github.com/Bit-manipulators/youtube-without-ads/releases/latest/download/AdFreeYT_v5.0.apk) or open the [Latest Release](https://github.com/Bit-manipulators/youtube-without-ads/releases/latest).
-2. Download `AdFreeYT_v5.0.apk` (~16 MB).
+1. Tap the [download button above](https://github.com/Bit-manipulators/youtube-without-ads/releases/latest/download/AdFreeYT_v5.1.apk) or open the [Latest Release](https://github.com/Bit-manipulators/youtube-without-ads/releases/latest).
+2. Download `AdFreeYT_v5.1.apk` (~16 MB).
 3. Open the APK file and tap **Install** (enable *Install unknown apps* for your browser or file manager if prompted).
 
 ### Option 2: Termux
@@ -139,10 +139,10 @@ With storage permission granted in Termux:
 
 ```bash
 # Download the latest release APK
-curl -L -o AdFreeYT_v5.0.apk https://github.com/Bit-manipulators/youtube-without-ads/releases/latest/download/AdFreeYT_v5.0.apk
+curl -L -o AdFreeYT_v5.1.apk https://github.com/Bit-manipulators/youtube-without-ads/releases/latest/download/AdFreeYT_v5.1.apk
 
 # Open Android Package Installer
-termux-open AdFreeYT_v5.0.apk
+termux-open AdFreeYT_v5.1.apk
 ```
 
 > **Tips**
