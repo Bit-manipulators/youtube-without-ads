@@ -28,6 +28,7 @@ import org.schabi.newpipe.player.playqueue.ChannelTabPlayQueue;
 import org.schabi.newpipe.player.playqueue.PlayQueue;
 import org.schabi.newpipe.util.ChannelTabHelper;
 import org.schabi.newpipe.util.ExtractorHelper;
+import org.schabi.newpipe.util.PageStateCache;
 import org.schabi.newpipe.util.PlayButtonHelper;
 
 import java.util.List;
@@ -68,6 +69,20 @@ public class ChannelTabFragment extends BaseListInfoFragment<InfoItem, ChannelTa
 
     public ChannelTabFragment() {
         super(UserAction.REQUESTED_CHANNEL);
+    }
+
+    @Override
+    @Nullable
+    protected String getPageCacheKey() {
+        if (tabHandler == null || tabHandler.getUrl() == null) {
+            return super.getPageCacheKey();
+        }
+        final String filters = tabHandler.getContentFilters() == null
+                ? "" : String.join(",", tabHandler.getContentFilters());
+        return PageStateCache.buildKey(
+                getClass().getName(),
+                serviceId,
+                tabHandler.getUrl() + "#" + filters);
     }
 
     /*//////////////////////////////////////////////////////////////////////////

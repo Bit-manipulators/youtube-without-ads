@@ -3,6 +3,7 @@ package org.schabi.newpipe.fragments.list;
 import static org.schabi.newpipe.extractor.ServiceList.SoundCloud;
 
 import android.os.Bundle;
+import android.os.Parcelable;
 import android.text.TextUtils;
 import android.util.Log;
 import android.view.View;
@@ -21,11 +22,13 @@ import org.schabi.newpipe.extractor.ListInfo;
 import org.schabi.newpipe.extractor.Page;
 import org.schabi.newpipe.extractor.exceptions.ContentNotSupportedException;
 import org.schabi.newpipe.util.Constants;
+import org.schabi.newpipe.util.PageStateCache;
 import org.schabi.newpipe.views.NewPipeRecyclerView;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Queue;
+import java.util.Set;
 
 import io.reactivex.rxjava3.android.schedulers.AndroidSchedulers;
 import io.reactivex.rxjava3.core.Single;
@@ -60,10 +63,17 @@ public abstract class BaseListInfoFragment<I extends InfoItem, L extends ListInf
 
     @Override
     public void onPause() {
+        savePageSnapshot();
         super.onPause();
         if (currentWorker != null) {
             currentWorker.dispose();
         }
+    }
+
+    @Override
+    public void onDestroyView() {
+        savePageSnapshot();
+        super.onDestroyView();
     }
 
     @Override
@@ -86,6 +96,53 @@ public abstract class BaseListInfoFragment<I extends InfoItem, L extends ListInf
             currentWorker.dispose();
             currentWorker = null;
         }
+    }
+
+    /*//////////////////////////////////////////////////////////////////////////
+    // In-memory Page Cache
+    //////////////////////////////////////////////////////////////////////////*/
+
+    @Nullable
+    protected String getPageCacheKey() {
+        return PageStateCache.buildKey(getClass().getName(), serviceId, url);
+    }
+
+    protected boolean shouldUsePageCache() {
+        return true;
+    }
+
+    @Nullable
+    protected Set<String> getExtraSeenUrlsToCache() {
+        return null;
+    }
+
+    protected void onPageSnapshotRestored(@NonNull final PageStateCache.PageSnapshot snapshot) {
+        // Subclasses such as DefaultKioskFragment may restore extra tracking state.
+    }
+
+    protected void savePageSnapshot() {
+        if (!shouldUsePageCache() || infoListAdapter == null) {
+            return;
+        }
+        final List<InfoItem> items = infoListAdapter.getItemsList();
+        if (items == null || items.isEmpty()) {
+            return;
+        }
+        final String key = getPageCacheKey();
+        if (key == null) {
+            return;
+        }
+        Parcelable layoutState = null;
+        if (itemsList != null && itemsList.getLayoutManager() != null) {
+            layoutState = itemsList.getLayoutManager().onSaveInstanceState();
+        }
+        PageStateCache.getInstance().put(
+                key,
+                currentInfo,
+                items,
+                currentNextPage,
+                getExtraSeenUrlsToCache(),
+                layoutState);
     }
 
     /*//////////////////////////////////////////////////////////////////////////
@@ -112,10 +169,40 @@ public abstract class BaseListInfoFragment<I extends InfoItem, L extends ListInf
     //////////////////////////////////////////////////////////////////////////*/
 
     @Override
+    @SuppressWarnings("unchecked")
     protected void doInitialLoadLogic() {
         if (DEBUG) {
             Log.d(TAG, "doInitialLoadLogic() called");
         }
+
+        if (shouldUsePageCache()) {
+            final String key = getPageCacheKey();
+            final PageStateCache.PageSnapshot snapshot = PageStateCache.getInstance().get(key);
+            if (snapshot != null && !snapshot.items.isEmpty() && snapshot.info != null) {
+                try {
+                    currentInfo = (L) snapshot.info;
+                    currentNextPage = snapshot.nextPage;
+                    infoListAdapter.clearStreamItemList();
+                    infoListAdapter.addInfoItemList(snapshot.items);
+                    onPageSnapshotRestored(snapshot);
+                    isLoading.set(false);
+                    hideLoading();
+                    handleResult(currentInfo);
+                    final Parcelable layoutState = snapshot.layoutState;
+                    if (layoutState != null && itemsList != null) {
+                        itemsList.post(() -> {
+                            if (itemsList != null && itemsList.getLayoutManager() != null) {
+                                itemsList.getLayoutManager().onRestoreInstanceState(layoutState);
+                            }
+                        });
+                    }
+                    return;
+                } catch (final ClassCastException ignored) {
+                    PageStateCache.getInstance().remove(key);
+                }
+            }
+        }
+
         if (currentInfo == null) {
             startLoading(false);
         } else {
@@ -136,6 +223,10 @@ public abstract class BaseListInfoFragment<I extends InfoItem, L extends ListInf
     public void startLoading(final boolean forceLoad) {
         super.startLoading(forceLoad);
 
+        if (forceLoad && shouldUsePageCache()) {
+            PageStateCache.getInstance().remove(getPageCacheKey());
+        }
+
         showListFooter(false);
         infoListAdapter.clearStreamItemList();
 
@@ -151,6 +242,7 @@ public abstract class BaseListInfoFragment<I extends InfoItem, L extends ListInf
                     currentInfo = result;
                     currentNextPage = result.getNextPage();
                     handleResult(result);
+                    savePageSnapshot();
                 }, throwable ->
                         showError(new ErrorInfo(throwable, errorUserAction,
                                 "Start loading: " + url, serviceId, url)));
@@ -212,6 +304,7 @@ public abstract class BaseListInfoFragment<I extends InfoItem, L extends ListInf
         infoListAdapter.addInfoItemList(result.getItems());
 
         showListFooter(hasMoreItems());
+        savePageSnapshot();
 
         if (!result.getErrors().isEmpty()) {
             dynamicallyShowErrorPanelOrSnackbar(new ErrorInfo(result.getErrors(), errorUserAction,

@@ -22,6 +22,7 @@ import androidx.fragment.app.Fragment;
 import androidx.fragment.app.FragmentActivity;
 import androidx.fragment.app.FragmentManager;
 import androidx.fragment.app.FragmentTransaction;
+import androidx.lifecycle.Lifecycle;
 
 import com.jakewharton.processphoenix.ProcessPhoenix;
 
@@ -350,6 +351,31 @@ public final class NavigationHelper {
                         R.animator.custom_fade_in, R.animator.custom_fade_out);
     }
 
+    private static final int MAX_KEPT_ALIVE_DEPTH = 4;
+
+    private static void navigateForward(@NonNull final FragmentManager fragmentManager,
+                                        @NonNull final Fragment destination,
+                                        @Nullable final String fragmentTag,
+                                        @Nullable final String backStackName) {
+        final FragmentTransaction tx = defaultTransaction(fragmentManager);
+        final Fragment current = fragmentManager.findFragmentById(R.id.fragment_holder);
+        final boolean keepAlive = current != null
+                && current.isAdded()
+                && !current.isHidden()
+                && (current instanceof MainFragment
+                || fragmentManager.getBackStackEntryCount() <= MAX_KEPT_ALIVE_DEPTH);
+
+        if (keepAlive) {
+            tx.hide(current);
+            tx.setMaxLifecycle(current, Lifecycle.State.STARTED);
+            tx.add(R.id.fragment_holder, destination, fragmentTag);
+            tx.setMaxLifecycle(destination, Lifecycle.State.RESUMED);
+        } else {
+            tx.replace(R.id.fragment_holder, destination, fragmentTag);
+        }
+        tx.addToBackStack(backStackName).commit();
+    }
+
     public static void gotoMainFragment(final FragmentManager fragmentManager) {
         try {
             final boolean popped = fragmentManager.popBackStackImmediate(MAIN_FRAGMENT_TAG, 0);
@@ -366,11 +392,27 @@ public final class NavigationHelper {
         InfoCache.getInstance().trimCache();
 
         try {
+            if (fragmentManager.popBackStackImmediate(MAIN_FRAGMENT_TAG, 0)) {
+                final Fragment existing = fragmentManager.findFragmentByTag(MAIN_FRAGMENT_TAG);
+                if (existing instanceof MainFragment && existing.isAdded()) {
+                    final FragmentTransaction showTx = defaultTransaction(fragmentManager);
+                    if (existing.isHidden()) {
+                        showTx.show(existing);
+                    }
+                    showTx.setMaxLifecycle(existing, Lifecycle.State.RESUMED);
+                    showTx.commitAllowingStateLoss();
+                    return;
+                }
+            }
+        } catch (final Exception ignored) {
+        }
+
+        try {
             fragmentManager.popBackStackImmediate(null, FragmentManager.POP_BACK_STACK_INCLUSIVE);
         } catch (final Exception ignored) {
         }
         defaultTransaction(fragmentManager)
-                .replace(R.id.fragment_holder, new MainFragment())
+                .replace(R.id.fragment_holder, new MainFragment(), MAIN_FRAGMENT_TAG)
                 .addToBackStack(MAIN_FRAGMENT_TAG)
                 .commitAllowingStateLoss();
     }
@@ -388,10 +430,11 @@ public final class NavigationHelper {
 
     public static void openSearchFragment(final FragmentManager fragmentManager,
                                           final int serviceId, final String searchString) {
-        defaultTransaction(fragmentManager)
-                .replace(R.id.fragment_holder, SearchFragment.getInstance(serviceId, searchString))
-                .addToBackStack(SEARCH_FRAGMENT_TAG)
-                .commit();
+        navigateForward(
+                fragmentManager,
+                SearchFragment.getInstance(serviceId, searchString),
+                SEARCH_FRAGMENT_TAG,
+                SEARCH_FRAGMENT_TAG);
     }
 
     public static void expandMainPlayer(final Context context) {
@@ -479,10 +522,11 @@ public final class NavigationHelper {
     public static void openChannelFragment(final FragmentManager fragmentManager,
                                            final int serviceId, final String url,
                                            @NonNull final String name) {
-        defaultTransaction(fragmentManager)
-                .replace(R.id.fragment_holder, ChannelFragment.getInstance(serviceId, url, name))
-                .addToBackStack(null)
-                .commit();
+        navigateForward(
+                fragmentManager,
+                ChannelFragment.getInstance(serviceId, url, name),
+                null,
+                null);
     }
 
     public static void openChannelFragment(@NonNull final Fragment fragment,
@@ -517,11 +561,11 @@ public final class NavigationHelper {
     public static void openCommentRepliesFragment(@NonNull final FragmentActivity activity,
                                                   @NonNull final CommentsInfoItem comment) {
         closeCommentRepliesFragments(activity);
-        defaultTransaction(activity.getSupportFragmentManager())
-                .replace(R.id.fragment_holder, new CommentRepliesFragment(comment),
-                        CommentRepliesFragment.TAG)
-                .addToBackStack(CommentRepliesFragment.TAG)
-                .commit();
+        navigateForward(
+                activity.getSupportFragmentManager(),
+                new CommentRepliesFragment(comment),
+                CommentRepliesFragment.TAG,
+                CommentRepliesFragment.TAG);
     }
 
     /**
@@ -562,10 +606,11 @@ public final class NavigationHelper {
     public static void openPlaylistFragment(final FragmentManager fragmentManager,
                                             final int serviceId, final String url,
                                             @NonNull final String name) {
-        defaultTransaction(fragmentManager)
-                .replace(R.id.fragment_holder, PlaylistFragment.getInstance(serviceId, url, name))
-                .addToBackStack(null)
-                .commit();
+        navigateForward(
+                fragmentManager,
+                PlaylistFragment.getInstance(serviceId, url, name),
+                null,
+                null);
     }
 
     public static void openFeedFragment(final FragmentManager fragmentManager) {
@@ -574,56 +619,50 @@ public final class NavigationHelper {
 
     public static void openFeedFragment(final FragmentManager fragmentManager, final long groupId,
                                         @Nullable final String groupName) {
-        defaultTransaction(fragmentManager)
-                .replace(R.id.fragment_holder, FeedFragment.newInstance(groupId, groupName))
-                .addToBackStack(null)
-                .commit();
+        navigateForward(
+                fragmentManager,
+                FeedFragment.newInstance(groupId, groupName),
+                null,
+                null);
     }
 
     public static void openBookmarksFragment(final FragmentManager fragmentManager) {
-        defaultTransaction(fragmentManager)
-                .replace(R.id.fragment_holder, new BookmarkFragment())
-                .addToBackStack(null)
-                .commit();
+        navigateForward(fragmentManager, new BookmarkFragment(), null, null);
     }
 
     public static void openSubscriptionFragment(final FragmentManager fragmentManager) {
-        defaultTransaction(fragmentManager)
-                .replace(R.id.fragment_holder, new SubscriptionFragment())
-                .addToBackStack(null)
-                .commit();
+        navigateForward(fragmentManager, new SubscriptionFragment(), null, null);
     }
 
     public static void openKioskFragment(final FragmentManager fragmentManager, final int serviceId,
                                          final String kioskId) throws ExtractionException {
-        defaultTransaction(fragmentManager)
-                .replace(R.id.fragment_holder, KioskFragment.getInstance(serviceId, kioskId))
-                .addToBackStack(null)
-                .commit();
+        navigateForward(
+                fragmentManager,
+                KioskFragment.getInstance(serviceId, kioskId),
+                null,
+                null);
     }
 
     public static void openLocalPlaylistFragment(final FragmentManager fragmentManager,
                                                  final long playlistId, final String name) {
-        defaultTransaction(fragmentManager)
-                .replace(R.id.fragment_holder, LocalPlaylistFragment.getInstance(playlistId,
-                        name == null ? "" : name))
-                .addToBackStack(null)
-                .commit();
+        navigateForward(
+                fragmentManager,
+                LocalPlaylistFragment.getInstance(playlistId, name == null ? "" : name),
+                null,
+                null);
     }
 
     public static void openStatisticFragment(final FragmentManager fragmentManager) {
-        defaultTransaction(fragmentManager)
-                .replace(R.id.fragment_holder, new StatisticsPlaylistFragment())
-                .addToBackStack(null)
-                .commit();
+        navigateForward(fragmentManager, new StatisticsPlaylistFragment(), null, null);
     }
 
     public static void openSubscriptionsImportFragment(final FragmentManager fragmentManager,
                                                        final int serviceId) {
-        defaultTransaction(fragmentManager)
-                .replace(R.id.fragment_holder, SubscriptionsImportFragment.getInstance(serviceId))
-                .addToBackStack(null)
-                .commit();
+        navigateForward(
+                fragmentManager,
+                SubscriptionsImportFragment.getInstance(serviceId),
+                null,
+                null);
     }
 
     /*//////////////////////////////////////////////////////////////////////////

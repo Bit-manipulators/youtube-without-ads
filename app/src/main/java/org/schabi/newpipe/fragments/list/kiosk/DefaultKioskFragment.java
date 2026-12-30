@@ -7,6 +7,7 @@ import androidx.annotation.NonNull;
 
 import org.schabi.newpipe.error.ErrorInfo;
 import org.schabi.newpipe.error.UserAction;
+import org.schabi.newpipe.extractor.InfoItem;
 import org.schabi.newpipe.extractor.ListExtractor;
 import org.schabi.newpipe.extractor.NewPipe;
 import org.schabi.newpipe.extractor.Page;
@@ -17,6 +18,7 @@ import org.schabi.newpipe.extractor.stream.StreamInfoItem;
 import org.schabi.newpipe.util.ExtractorHelper;
 import org.schabi.newpipe.util.KioskTranslator;
 import org.schabi.newpipe.util.Localization;
+import org.schabi.newpipe.util.PageStateCache;
 import org.schabi.newpipe.util.ServiceHelper;
 import org.schabi.newpipe.util.SuggestionEngine;
 
@@ -36,6 +38,30 @@ public class DefaultKioskFragment extends KioskFragment {
     private int pageCounter = 1;
     private int consecutiveEmptyLoads = 0;
     private final Set<String> seenUrls = Collections.synchronizedSet(new HashSet<>());
+
+    @Override
+    protected String getPageCacheKey() {
+        return PageStateCache.buildKey("default_kiosk", serviceId, url == null ? "home" : url);
+    }
+
+    @Override
+    protected Set<String> getExtraSeenUrlsToCache() {
+        return seenUrls;
+    }
+
+    @Override
+    protected void onPageSnapshotRestored(@NonNull final PageStateCache.PageSnapshot snapshot) {
+        seenUrls.clear();
+        seenUrls.addAll(snapshot.seenUrls);
+        for (final InfoItem item : snapshot.items) {
+            if (item != null && item.getUrl() != null) {
+                final String cleanUrl = item.getUrl().trim();
+                if (!cleanUrl.isEmpty()) {
+                    seenUrls.add(cleanUrl);
+                }
+            }
+        }
+    }
 
     @Override
     public Single<KioskInfo> loadResult(final boolean forceReload) {
@@ -58,13 +84,15 @@ public class DefaultKioskFragment extends KioskFragment {
     @Override
     public void handleResult(@NonNull final KioskInfo result) {
         consecutiveEmptyLoads = 0;
-        seenUrls.clear();
-        if (result.getRelatedItems() != null) {
-            for (final StreamInfoItem item : result.getRelatedItems()) {
-                if (item != null && item.getUrl() != null) {
-                    final String cleanUrl = item.getUrl().trim();
-                    if (!cleanUrl.isEmpty()) {
-                        seenUrls.add(cleanUrl);
+        if (infoListAdapter == null || infoListAdapter.getItemsList().isEmpty()) {
+            seenUrls.clear();
+            if (result.getRelatedItems() != null) {
+                for (final StreamInfoItem item : result.getRelatedItems()) {
+                    if (item != null && item.getUrl() != null) {
+                        final String cleanUrl = item.getUrl().trim();
+                        if (!cleanUrl.isEmpty()) {
+                            seenUrls.add(cleanUrl);
+                        }
                     }
                 }
             }
@@ -181,6 +209,7 @@ public class DefaultKioskFragment extends KioskFragment {
 
         if (result != null && result.getItems() != null && !result.getItems().isEmpty()) {
             consecutiveEmptyLoads = 0;
+            savePageSnapshot();
         } else if (consecutiveEmptyLoads < MAX_CONSECUTIVE_EMPTY_LOADS && itemsList != null) {
             consecutiveEmptyLoads++;
             itemsList.postDelayed(() -> {
